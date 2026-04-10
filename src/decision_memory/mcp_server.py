@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+from .service import (
+    delegate_query,
+    explain_choice,
+    inspect_claim,
+    parse_options_json,
+    search_claims,
+)
+
+try:
+    from mcp.server import FastMCP
+except ImportError:  # pragma: no cover
+    FastMCP = None
+
+
+def tool_search_claims(db_path: str, query: str, limit: int = 20) -> dict:
+    return search_claims(db_path, query, limit)
+
+
+def tool_inspect_claim(db_path: str, claim_id: str) -> dict:
+    return inspect_claim(db_path, claim_id)
+
+
+def tool_delegate_query(db_path: str, question: str, options_json: str) -> dict:
+    return delegate_query(db_path, question, parse_options_json(options_json))
+
+
+def tool_explain_choice(db_path: str, question: str, options_json: str) -> dict:
+    return explain_choice(db_path, question, parse_options_json(options_json))
+
+
+def create_server(db_path: str):
+    if FastMCP is None:
+        raise RuntimeError("mcp dependency is required to run the MCP server")
+    app = FastMCP(
+        "Decision Memory MCP",
+        instructions="Return evidence-backed answers that cite persisted claim and span identifiers.",
+    )
+
+    @app.tool()
+    def search_claims_tool(query: str, limit: int = 20) -> dict:
+        return tool_search_claims(db_path, query, limit)
+
+    @app.tool()
+    def inspect_claim_tool(claim_id: str) -> dict:
+        return tool_inspect_claim(db_path, claim_id)
+
+    @app.tool()
+    def delegate_query_tool(question: str, options_json: str) -> dict:
+        return tool_delegate_query(db_path, question, options_json)
+
+    @app.tool()
+    def explain_choice_tool(question: str, options_json: str) -> dict:
+        return tool_explain_choice(db_path, question, options_json)
+
+    return app
