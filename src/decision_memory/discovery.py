@@ -9,18 +9,19 @@ from decision_memory.models import ProjectIdentity, SessionRecord
 
 
 def iter_jsonl(path: Path) -> Iterator[tuple[int, dict | None, str | None]]:
-    for line_number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if not raw.strip():
-            continue
-        try:
-            row = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            yield line_number, None, f"json decode error: {exc.msg}"
-            continue
-        if not isinstance(row, dict):
-            yield line_number, None, "row is not an object"
-            continue
-        yield line_number, row, None
+    with path.open(encoding="utf-8") as handle:
+        for line_number, raw in enumerate(handle, start=1):
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                yield line_number, None, f"json decode error: {exc.msg}"
+                continue
+            if not isinstance(row, dict):
+                yield line_number, None, "row is not an object"
+                continue
+            yield line_number, row, None
 
 
 def _detect_git_root(cwd: str) -> str | None:

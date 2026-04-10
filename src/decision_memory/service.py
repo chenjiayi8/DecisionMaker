@@ -13,13 +13,18 @@ from .resolve import resolve_options
 from .rewrite import rewrite_query
 
 
-def current_branch() -> str:
-    result = subprocess.run(["git", "branch", "--show-current"], check=True, capture_output=True, text=True)
-    return result.stdout.strip()
+def current_branch() -> str | None:
+    try:
+        result = subprocess.run(["git", "branch", "--show-current"], check=False, capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
 
 
 def assert_not_on_main(branch: str | None = None) -> None:
-    branch_name = branch or current_branch()
+    branch_name = branch if branch is not None else current_branch()
     if branch_name == "main":
         raise db.ValidationError("implementation is blocked on main")
 
