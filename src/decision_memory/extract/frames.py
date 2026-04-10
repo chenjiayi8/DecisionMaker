@@ -8,6 +8,11 @@ ACCEPTANCE_RE = re.compile(
     r"\b(yes|yep|agree|agreed|sounds right|that works|let'?s do that|use that|go with that|correct)\b",
     re.IGNORECASE,
 )
+USER_COMMITMENT_RE = re.compile(
+    r"\b(prefer|must|must not|should|should not|do not|don'?t|cannot|can'?t|go with|choose|decision|always|use)\b",
+    re.IGNORECASE,
+)
+QUESTION_START_RE = re.compile(r"^\s*(what|which|who|when|where|why|how|can|could|should|would|do|does|did|is|are|will)\b", re.IGNORECASE)
 
 NOISE_PATTERNS = (
     "<command-name>",
@@ -48,6 +53,17 @@ def is_explicit_acceptance(text: str) -> bool:
     return bool(ACCEPTANCE_RE.search(text))
 
 
+def is_conservative_user_claim(text: str) -> bool:
+    compact = " ".join(text.split())
+    if not compact:
+        return False
+    if is_explicit_acceptance(compact):
+        return True
+    if compact.endswith("?") or QUESTION_START_RE.search(compact):
+        return False
+    return bool(USER_COMMITMENT_RE.search(compact))
+
+
 def is_noise_text(text: str) -> bool:
     compact = " ".join(text.split())
     if not compact:
@@ -67,6 +83,8 @@ def build_evidence_frames(transcript: Transcript) -> list[EvidenceFrame]:
     for index, message in enumerate(messages):
         if message.speaker == "user":
             if is_noise_text(message.text):
+                continue
+            if not is_conservative_user_claim(message.text):
                 continue
             frames.append(EvidenceFrame(
                 speaker=message.speaker,
