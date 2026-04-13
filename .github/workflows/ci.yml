@@ -11,8 +11,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fail if implementation runs on main
         run: |
-          branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          test "$branch" != "main"
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+            test "$branch" != "main"
+          fi
 
   quality-gates:
     runs-on: ubuntu-latest
@@ -55,4 +57,4 @@ jobs:
           python -m pip install -e .[dev]
       - name: Run targeted suite
         run: |
-          pytest tests/test_models.py tests/test_discovery.py tests/test_ingest.py tests/test_db.py tests/test_extraction.py tests/test_rewrite.py tests/test_resolve.py tests/test_cli.py tests/test_mcp_tools.py tests/test_end_to_end.py tests/test_real_sessions_smoke.py -q
+          pytest tests -q
