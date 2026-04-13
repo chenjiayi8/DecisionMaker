@@ -43,17 +43,17 @@ def test_schema_creation_and_unique_indexes(db_path):
         assert db.detect_schema_version(conn) == db.SCHEMA_VERSION
 
 
-def test_source_persistence_search_and_duplicate_ingest_preserve_row_counts(db_path):
+def test_source_persistence_search_and_duplicate_ingest_preserve_row_counts(db_path, memory_extractor):
     db.initialize_database(db_path)
     transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
-    claims, spans = extract_claims(transcript)
+    bundle = extract_claims(transcript, extractor=memory_extractor)
     with db.connect(db_path) as conn:
-        first = db.ingest_claims(conn, transcript.session, claims, spans)
+        first = db.ingest_claim_bundle(conn, transcript.session, bundle)
         counts_after_first = db.table_counts(conn)
-        second = db.ingest_claims(conn, transcript.session, claims, spans)
+        second = db.ingest_claim_bundle(conn, transcript.session, bundle)
         counts_after_second = db.table_counts(conn)
         results = db.search_claims(conn, "sqlite")
-    assert first == second == {"sources": 1, "claims": 3, "spans": 3}
+    assert first == second == {"sources": 1, "claims": 1, "spans": 2}
     assert counts_after_first == counts_after_second
     assert results and results[0]["claim_id"]
 
