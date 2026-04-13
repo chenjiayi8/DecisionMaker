@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pytest
 
-from decision_memory.extract.claims import extract_claims
 from decision_memory.ingest import parse_claude_session, parse_codex_session
 from decision_memory.service import discover_sessions
 
@@ -45,14 +44,19 @@ def test_real_session_jsonls_parse_into_transcripts():
     assert any(message.speaker == 'assistant' for message in codex.messages)
 
 
-def test_real_session_extraction_filters_command_and_instruction_noise():
-    claude_claims, _ = extract_claims(parse_claude_session(CLAUDE_REAL))
-    codex_claims, _ = extract_claims(parse_codex_session(CODEX_REAL))
+def test_real_session_window_builder_filters_command_and_instruction_noise():
+    from decision_memory.extract.windows import build_dialogue_windows
 
-    normalized = [claim.normalized_statement for claim in [*claude_claims, *codex_claims]]
+    claude_windows = build_dialogue_windows(parse_claude_session(CLAUDE_REAL))
+    codex_windows = build_dialogue_windows(parse_codex_session(CODEX_REAL))
 
-    assert all("agents md instructions" not in claim for claim in normalized)
-    assert all("launching skill" not in claim for claim in normalized)
-    assert all("persisted output" not in claim for claim in normalized)
-    assert all("scanning 650 session files" not in claim for claim in normalized)
-    assert all("scanning 656 session files" not in claim for claim in normalized)
+    window_text = "\n".join(
+        window.prompt_text() for window in [*claude_windows, *codex_windows]
+    ).lower()
+
+    assert "agents md instructions" not in window_text
+    assert "launching skill" not in window_text
+    assert "persisted output" not in window_text
+    assert "scanning 650 session files" not in window_text
+    assert "scanning 656 session files" not in window_text
+    assert "subagent_notification" not in window_text
