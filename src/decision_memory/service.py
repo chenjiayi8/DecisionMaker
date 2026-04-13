@@ -53,7 +53,6 @@ def _parse_session(source_type: str, path):
 
 
 def ingest_sessions(db_path: str, *, claude_dir: str | None = None, codex_dir: str | None = None) -> dict[str, Any]:
-    assert_not_on_main()
     db.initialize_database(db_path)
     totals = {"sources": 0, "claims": 0, "spans": 0, "issues": []}
     with db.connect(db_path) as conn:
