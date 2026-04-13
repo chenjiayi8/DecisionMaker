@@ -3,3 +3,5 @@
 .serena/
 __pycache__/
 *.pyc
+
+.env
