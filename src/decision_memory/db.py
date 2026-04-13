@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
-from .models import EvidenceSpan, ExtractedClaim, SessionRecord
+from .models import EvidenceSpan, ExtractedClaim, ExtractedClaimBundle, SessionRecord
 
 CURRENT_SCHEMA_VERSION = 2
 SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
@@ -360,14 +360,33 @@ def table_counts(conn: sqlite3.Connection) -> dict[str, int]:
     }
 
 
+def ingest_claim_bundle(conn: sqlite3.Connection, session: SessionRecord, bundle: ExtractedClaimBundle) -> dict[str, int]:
+    claim_ids = {claim.claim_id for claim in bundle.claims}
+    span_ids = {span.span_id for span in bundle.spans}
+    for evidence_span_ids in bundle.claim_evidence.values():
+        for span_id in evidence_span_ids:
+            if span_id not in span_ids:
+                raise ValidationError("claim_evidence_references_unknown_span")
+    for claim_id in bundle.claim_evidence:
+        if claim_id not in claim_ids:
+            raise ValidationError("claim_evidence_references_unknown_claim")
+
+    source_id = upsert_source(conn, session)
+    for span in bundle.spans:
+        upsert_span(conn, EvidenceSpan(span.span_id, source_id, span.speaker, span.message_index, span.text, span.timestamp, span.raw_offsets_json))
+    for claim in bundle.claims:
+        upsert_claim(conn, claim, source_id)
+        for span_id in bundle.claim_evidence.get(claim.claim_id, []):
+            link_claim_evidence(conn, claim.claim_id, span_id)
+    conn.commit()
+    return {"sources": 1, "claims": len(bundle.claims), "spans": len(bundle.spans)}
+
+
 def ingest_claims(conn: sqlite3.Connection, session: SessionRecord, claims: Iterable[ExtractedClaim], spans: Iterable[EvidenceSpan]) -> dict[str, int]:
     claim_list = list(claims)
     span_list = list(spans)
-    source_id = upsert_source(conn, session)
-    for span in span_list:
-        upsert_span(conn, EvidenceSpan(span.span_id, source_id, span.speaker, span.message_index, span.text, span.timestamp, span.raw_offsets_json))
-    for claim, span in zip(claim_list, span_list, strict=False):
-        upsert_claim(conn, claim, source_id)
-        link_claim_evidence(conn, claim.claim_id, span.span_id)
-    conn.commit()
-    return {"sources": 1, "claims": len(claim_list), "spans": len(span_list)}
+    claim_evidence = {
+        claim.claim_id: [span.span_id]
+        for claim, span in zip(claim_list, span_list, strict=False)
+    }
+    return ingest_claim_bundle(conn, session, ExtractedClaimBundle(claim_list, span_list, claim_evidence))

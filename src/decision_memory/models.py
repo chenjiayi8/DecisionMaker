@@ -82,6 +82,13 @@ class ExtractedClaim:
 
 
 @dataclass(slots=True)
+class ExtractedClaimBundle:
+    claims: list[ExtractedClaim]
+    spans: list[EvidenceSpan]
+    claim_evidence: dict[str, list[str]]
+
+
+@dataclass(slots=True)
 class QueryOption:
     option_id: str
     label: str
