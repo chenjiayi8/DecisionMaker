@@ -56,16 +56,6 @@ class EvidenceSpan:
 
 
 @dataclass(slots=True)
-class EvidenceFrame:
-    speaker: str
-    text: str
-    authority: str
-    message_index: int
-    timestamp: str | None
-    claim_type: str
-
-
-@dataclass(slots=True)
 class ExtractedClaim:
     claim_id: str
     claim_type: str
@@ -79,6 +69,13 @@ class ExtractedClaim:
     created_at: str | None
     last_supported_at: str | None
     extractor_metadata_json: str
+
+
+@dataclass(slots=True)
+class ExtractedClaimBundle:
+    claims: list[ExtractedClaim]
+    spans: list[EvidenceSpan]
+    claim_evidence: dict[str, list[str]]
 
 
 @dataclass(slots=True)

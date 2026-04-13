@@ -1,94 +1,292 @@
-from decision_memory.extract.claims import extract_claims
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from decision_memory.db import ValidationError
+from decision_memory.extract.claims import extract_claims, normalize_statement
+from decision_memory.extract.llm import ExtractedMemory, ExtractedMemoryBatch
 from decision_memory.ingest import parse_claude_session
 
 
-def _write_claude_fixture(path, messages: list[str]) -> None:
+class FakeExtractor:
+    def __init__(self, *batches: ExtractedMemoryBatch) -> None:
+        self._batches = list(batches)
+        self.windows = []
+
+    def extract_window(self, window):
+        self.windows.append(window)
+        if not self._batches:
+            return ExtractedMemoryBatch(memories=[])
+        return self._batches.pop(0)
+
+
+def _write_claude_fixture(path, messages: list[tuple[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = []
-    for index, text in enumerate(messages):
+    for index, (role, text) in enumerate(messages):
         rows.append(
-            '{"type":"user","message":{"role":"user","content":"%s"},"timestamp":"2026-04-09T07:28:%02d.000Z","cwd":"/tmp/demo","sessionId":"s1"}'
-            % (text, 10 + index)
+            json.dumps(
+                {
+                    "type": role,
+                    "message": {"role": role, "content": text},
+                    "timestamp": f"2026-04-09T07:28:{10 + index:02d}.000Z",
+                    "cwd": "/tmp/demo",
+                    "sessionId": "s1",
+                }
+            )
         )
     path.write_text("\n".join(rows))
 
 
-def test_authority_rules_require_user_statement_or_explicit_acceptance():
-    transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
-    claims, _spans = extract_claims(transcript)
-    normalized = {claim.normalized_statement: claim for claim in claims}
-    assert "i prefer precision over recall for extracted memory" in normalized
-    assert "we should use sqlite as the system of record" in normalized
-    assert normalized["we should use sqlite as the system of record"].subject == "accepted_assistant_proposal"
-
-
-def test_extract_claims_handles_capitalized_prefer_and_use(tmp_path):
-    fixture = tmp_path / "casey.jsonl"
-    fixture.write_text(
-        "\n".join(
-            [
-                '{"type":"user","message":{"role":"user","content":"Prefer SQLite for local tools."},"timestamp":"2026-04-09T07:28:10.819Z","cwd":"/tmp/demo","sessionId":"s1"}',
-                '{"type":"assistant","message":{"role":"assistant","content":"Use SQLite as the system of record."},"timestamp":"2026-04-09T07:28:20.000Z","cwd":"/tmp/demo","sessionId":"s1"}',
-                '{"type":"user","message":{"role":"user","content":"Yes, that works."},"timestamp":"2026-04-09T07:28:30.000Z","cwd":"/tmp/demo","sessionId":"s1"}',
-            ]
-        )
-    )
-
-    transcript = parse_claude_session(fixture)
-    claims, _spans = extract_claims(transcript)
-    by_statement = {claim.normalized_statement: claim for claim in claims}
-
-    assert by_statement["prefer sqlite for local tools"].object == "SQLite for local tools"
-    assert by_statement["use sqlite as the system of record"].object == "SQLite as the system of record"
-
-
-def test_extract_claims_skips_non_declarative_user_questions(tmp_path):
-    fixture = tmp_path / "questions.jsonl"
+def test_extract_claims_stores_accepted_proposal_with_acceptance_evidence(tmp_path):
+    fixture = tmp_path / "accepted.jsonl"
     _write_claude_fixture(
         fixture,
         [
-            "Which storage should we use for v1?",
-            "I prefer SQLite for local tools.",
+            ("assistant", "We should use raw_sql for exploratory AI queries."),
+            ("user", "Yes, that works."),
         ],
     )
-
-    transcript = parse_claude_session(fixture)
-    claims, _spans = extract_claims(transcript)
-    statements = {claim.normalized_statement for claim in claims}
-
-    assert "which storage should we use for v1" not in statements
-    assert statements == {"i prefer sqlite for local tools"}
-
-
-def test_extract_claims_uses_content_identity_for_span_ids(tmp_path):
-    content = (
-        '{"type":"user","message":{"role":"user","content":"I prefer SQLite for local tools."},'
-        '"timestamp":"2026-04-09T07:28:10.000Z","cwd":"/tmp/demo","sessionId":"s1"}'
+    batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="decision",
+                statement="Use raw_sql for exploratory AI queries.",
+                proposal_summary="Use raw_sql for exploratory AI queries.",
+                user_stance="accepted",
+                evidence_message_indices=[0, 1],
+                confidence=0.9,
+            )
+        ]
     )
-    first = tmp_path / "one.jsonl"
-    second = tmp_path / "nested" / "two.jsonl"
-    second.parent.mkdir()
-    first.write_text(content)
-    second.write_text(content)
 
-    _claims_a, spans_a = extract_claims(parse_claude_session(first))
-    _claims_b, spans_b = extract_claims(parse_claude_session(second))
+    bundle = extract_claims(parse_claude_session(fixture), extractor=FakeExtractor(batch))
 
-    assert [span.source_id for span in spans_a] == [span.source_id for span in spans_b]
-    assert [span.span_id for span in spans_a] == [span.span_id for span in spans_b]
+    assert [claim.normalized_statement for claim in bundle.claims] == [
+        "use raw sql for exploratory ai queries"
+    ]
+    assert len(bundle.spans) == 2
+    assert bundle.claim_evidence[bundle.claims[0].claim_id] == [
+        span.span_id for span in bundle.spans
+    ]
 
 
-def test_extract_claims_redacts_common_sensitive_values(tmp_path):
-    fixture = tmp_path / "secrets.jsonl"
+def test_extract_claims_stores_refusal_reason_and_alternative(tmp_path):
+    fixture = tmp_path / "refusal.jsonl"
     _write_claude_fixture(
         fixture,
-        ["I prefer token=super-secret-value and contact frank@example.com for local tests."],
+        [
+            ("assistant", "I can store tool usage approvals as process memories."),
+            (
+                "user",
+                "No, tool usage approvals are not useful durable memory. Use OpenAI structured output instead.",
+            ),
+        ],
+    )
+    statement = "Do not store tool usage approvals in memory."
+    batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="refusal",
+                statement=statement,
+                proposal_summary="Store tool usage approvals as process memories.",
+                user_stance="refused",
+                refusal_reason="Tool usage approvals are not useful durable memory.",
+                user_suggested_alternative="Use OpenAI structured output instead.",
+                evidence_message_indices=[0, 1],
+                confidence=0.91,
+            )
+        ]
     )
 
-    claims, spans = extract_claims(parse_claude_session(fixture))
+    bundle = extract_claims(parse_claude_session(fixture), extractor=FakeExtractor(batch))
 
-    assert "super-secret-value" not in spans[0].text
-    assert "frank@example.com" not in spans[0].text
-    assert "token=[REDACTED]" in spans[0].text
-    assert "[REDACTED_EMAIL]" in spans[0].text
-    assert "super secret value" not in claims[0].normalized_statement
+    assert len(bundle.claims) == 1
+    claim = bundle.claims[0]
+    assert claim.claim_type == "refusal"
+    assert claim.object == statement
+    assert "Tool usage approvals are not useful durable memory." in claim.rationale_summary
+    assert "Use OpenAI structured output instead." in claim.rationale_summary
+
+
+def test_extract_claims_filters_noise_and_low_confidence(tmp_path):
+    fixture = tmp_path / "noise.jsonl"
+    _write_claude_fixture(
+        fixture,
+        [
+            ("assistant", "We should use raw_sql for exploratory AI queries."),
+            ("user", "Yes, that works."),
+        ],
+    )
+    batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="noise",
+                statement="Bare confirmation without durable content.",
+                user_stance="unclear",
+                evidence_message_indices=[1],
+                confidence=0.98,
+                noise_reason="Bare confirmation.",
+            ),
+            ExtractedMemory(
+                memory_type="decision",
+                statement="Use raw_sql for exploratory AI queries.",
+                user_stance="accepted",
+                evidence_message_indices=[0, 1],
+                confidence=0.74,
+            ),
+        ]
+    )
+
+    bundle = extract_claims(parse_claude_session(fixture), extractor=FakeExtractor(batch))
+
+    assert bundle.claims == []
+    assert bundle.spans == []
+    assert bundle.claim_evidence == {}
+
+
+def test_extract_claims_fails_when_evidence_index_is_unknown(tmp_path):
+    fixture = tmp_path / "unknown.jsonl"
+    _write_claude_fixture(
+        fixture,
+        [
+            ("assistant", "We should use raw_sql for exploratory AI queries."),
+            ("user", "Yes, that works."),
+        ],
+    )
+    batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="decision",
+                statement="Use raw_sql for exploratory AI queries.",
+                user_stance="accepted",
+                evidence_message_indices=[42],
+                confidence=0.9,
+            )
+        ]
+    )
+
+    with pytest.raises(ValidationError, match="unknown evidence message index 42"):
+        extract_claims(parse_claude_session(fixture), extractor=FakeExtractor(batch))
+
+
+def test_normalize_statement_remains_stable():
+    assert (
+        normalize_statement("Use raw_sql for exploratory AI queries.")
+        == "use raw sql for exploratory ai queries"
+    )
+
+
+def test_extract_claims_redacts_sensitive_memory_fields_and_metadata(tmp_path):
+    fixture = tmp_path / "secret-memory.jsonl"
+    _write_claude_fixture(
+        fixture,
+        [
+            ("assistant", "We should use token=raw-secret-value for frank@example.com."),
+            ("user", "Yes, use token=raw-secret-value for frank@example.com."),
+        ],
+    )
+    batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="decision",
+                statement="Use token=raw-secret-value for frank@example.com.",
+                proposal_summary="Use token=raw-secret-value for frank@example.com.",
+                user_stance="accepted",
+                refusal_reason="Avoid emailing frank@example.com with token=raw-secret-value.",
+                user_suggested_alternative="Use api_key:raw-secret-value offline.",
+                evidence_message_indices=[0, 1],
+                confidence=0.9,
+                noise_reason="Contains frank@example.com and token=raw-secret-value.",
+            )
+        ]
+    )
+
+    bundle = extract_claims(parse_claude_session(fixture), extractor=FakeExtractor(batch))
+
+    claim = bundle.claims[0]
+    persisted_text = "\n".join(
+        [
+            claim.claim_id,
+            claim.object,
+            claim.normalized_statement,
+            claim.rationale_summary,
+            claim.extractor_metadata_json,
+            *(span.text for span in bundle.spans),
+        ]
+    )
+    assert "raw-secret-value" not in persisted_text
+    assert "frank@example.com" not in persisted_text
+    assert "[REDACTED]" in persisted_text
+    assert "[REDACTED_EMAIL]" in persisted_text
+
+
+def test_extract_claims_merges_duplicate_claims_and_sorts_evidence_links(tmp_path):
+    fixture = tmp_path / "duplicates.jsonl"
+    _write_claude_fixture(
+        fixture,
+        [
+            ("assistant", "We should use raw_sql for exploratory AI queries."),
+            ("user", "Yes, that works."),
+            ("assistant", "Use raw_sql for exploratory AI queries going forward."),
+            ("user", "Agreed."),
+        ],
+    )
+    first_batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="decision",
+                statement="Use raw_sql for exploratory AI queries.",
+                proposal_summary="Use raw_sql for exploratory AI queries.",
+                user_stance="accepted",
+                evidence_message_indices=[1, 0],
+                confidence=0.9,
+            )
+        ]
+    )
+    second_batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="decision",
+                statement="Use raw_sql for exploratory AI queries!",
+                proposal_summary="Use raw_sql for exploratory AI queries going forward.",
+                user_stance="accepted",
+                evidence_message_indices=[2, 1],
+                confidence=0.88,
+            )
+        ]
+    )
+
+    bundle = extract_claims(
+        parse_claude_session(fixture),
+        extractor=FakeExtractor(first_batch, second_batch),
+    )
+
+    assert len(bundle.claims) == 1
+    claim = bundle.claims[0]
+    assert claim.normalized_statement == "use raw sql for exploratory ai queries"
+    assert [span.message_index for span in bundle.spans] == [0, 1, 2]
+    linked_spans = bundle.claim_evidence[claim.claim_id]
+    assert linked_spans == [span.span_id for span in bundle.spans]
+
+
+def test_extract_claims_compacts_many_real_session_windows(tmp_path):
+    fixture = tmp_path / "many.jsonl"
+    messages: list[tuple[str, str]] = []
+    for index in range(12):
+        messages.extend(
+            [
+                ("assistant", f"Proposal {index}: use raw_sql for exploration."),
+                ("user", "Yes, that works."),
+            ]
+        )
+    _write_claude_fixture(fixture, messages)
+    extractor = FakeExtractor()
+
+    bundle = extract_claims(parse_claude_session(fixture), extractor=extractor)
+
+    assert bundle.claims == []
+    assert len(extractor.windows) < 12
+    assert all(len(window.prompt_text()) <= 3000 for window in extractor.windows)

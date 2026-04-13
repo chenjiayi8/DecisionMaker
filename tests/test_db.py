@@ -7,6 +7,32 @@ import pytest
 from decision_memory import db
 from decision_memory.extract.claims import extract_claims
 from decision_memory.ingest import parse_claude_session
+from decision_memory.models import EvidenceSpan, ExtractedClaim, ExtractedClaimBundle
+
+
+def _source_id_for(transcript):
+    return db.build_source_id(
+        transcript.session.source_type,
+        transcript.session.session_id,
+        db.session_file_hash(transcript.session.session_file),
+    )
+
+
+def _claim(claim_id):
+    return ExtractedClaim(
+        claim_id=claim_id,
+        claim_type="decision",
+        subject="frank",
+        predicate="decision",
+        object="Use raw_sql for exploratory AI queries.",
+        normalized_statement="use raw_sql for exploratory ai queries",
+        rationale_summary="Use raw_sql for exploratory AI queries.",
+        status="active",
+        confidence=0.9,
+        created_at=None,
+        last_supported_at=None,
+        extractor_metadata_json='{"extractor":"test"}',
+    )
 
 
 def test_schema_creation_and_unique_indexes(db_path):
@@ -17,19 +43,95 @@ def test_schema_creation_and_unique_indexes(db_path):
         assert db.detect_schema_version(conn) == db.SCHEMA_VERSION
 
 
-def test_source_persistence_search_and_duplicate_ingest_preserve_row_counts(db_path):
+def test_source_persistence_search_and_duplicate_ingest_preserve_row_counts(db_path, memory_extractor):
     db.initialize_database(db_path)
     transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
-    claims, spans = extract_claims(transcript)
+    bundle = extract_claims(transcript, extractor=memory_extractor)
     with db.connect(db_path) as conn:
-        first = db.ingest_claims(conn, transcript.session, claims, spans)
+        first = db.ingest_claim_bundle(conn, transcript.session, bundle)
         counts_after_first = db.table_counts(conn)
-        second = db.ingest_claims(conn, transcript.session, claims, spans)
+        second = db.ingest_claim_bundle(conn, transcript.session, bundle)
         counts_after_second = db.table_counts(conn)
         results = db.search_claims(conn, "sqlite")
-    assert first == second == {"sources": 1, "claims": 3, "spans": 3}
+    assert first == second == {"sources": 1, "claims": 1, "spans": 2}
     assert counts_after_first == counts_after_second
     assert results and results[0]["claim_id"]
+
+
+def test_ingest_claim_bundle_links_multiple_evidence_spans(db_path):
+    db.initialize_database(db_path)
+    transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
+    source_id = _source_id_for(transcript)
+    claim = _claim("multi-evidence-claim")
+    first = EvidenceSpan("span-a", source_id, "assistant", 0, "Use raw_sql for exploratory AI queries.", None)
+    second = EvidenceSpan("span-b", source_id, "user", 1, "yes", None)
+    bundle = ExtractedClaimBundle(
+        claims=[claim],
+        spans=[first, second],
+        claim_evidence={"multi-evidence-claim": ["span-a", "span-b"]},
+    )
+
+    with db.connect(db_path) as conn:
+        counts = db.ingest_claim_bundle(conn, transcript.session, bundle)
+        links = conn.execute(
+            "SELECT span_id FROM claim_evidence WHERE claim_id = ? ORDER BY span_id",
+            ("multi-evidence-claim",),
+        ).fetchall()
+
+    assert counts == {"sources": 1, "claims": 1, "spans": 2}
+    assert [row["span_id"] for row in links] == ["span-a", "span-b"]
+
+
+def test_ingest_claim_bundle_rejects_extra_mapping_with_unknown_span(db_path):
+    db.initialize_database(db_path)
+    transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
+    source_id = _source_id_for(transcript)
+    claim = _claim("known-claim")
+    span = EvidenceSpan("known-span", source_id, "assistant", 0, "Use raw_sql.", None)
+    bundle = ExtractedClaimBundle(
+        claims=[claim],
+        spans=[span],
+        claim_evidence={
+            "known-claim": ["known-span"],
+            "unknown-claim": ["missing-span"],
+        },
+    )
+
+    with db.connect(db_path) as conn:
+        with pytest.raises(db.ValidationError, match="claim_evidence_references_unknown_span"):
+            db.ingest_claim_bundle(conn, transcript.session, bundle)
+        assert db.table_counts(conn) == {
+            "sources": 0,
+            "claims": 0,
+            "evidence_spans": 0,
+            "claim_evidence": 0,
+        }
+
+
+def test_ingest_claim_bundle_rejects_unknown_claim_mapping_key(db_path):
+    db.initialize_database(db_path)
+    transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
+    source_id = _source_id_for(transcript)
+    claim = _claim("known-claim")
+    span = EvidenceSpan("known-span", source_id, "assistant", 0, "Use raw_sql.", None)
+    bundle = ExtractedClaimBundle(
+        claims=[claim],
+        spans=[span],
+        claim_evidence={
+            "known-claim": ["known-span"],
+            "unknown-claim": ["known-span"],
+        },
+    )
+
+    with db.connect(db_path) as conn:
+        with pytest.raises(db.ValidationError, match="claim_evidence_references_unknown_claim"):
+            db.ingest_claim_bundle(conn, transcript.session, bundle)
+        assert db.table_counts(conn) == {
+            "sources": 0,
+            "claims": 0,
+            "evidence_spans": 0,
+            "claim_evidence": 0,
+        }
 
 
 def test_claim_lifecycle_and_provenance_are_preserved(populated_db):

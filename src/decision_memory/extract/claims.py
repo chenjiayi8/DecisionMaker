@@ -2,74 +2,259 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 
-from decision_memory.db import build_source_id, session_file_hash
-from decision_memory.models import EvidenceSpan, ExtractedClaim, Transcript, stable_id
-
-from .frames import build_evidence_frames
-
-SECRET_ASSIGNMENT_RE = re.compile(
-    r"\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key)[A-Za-z0-9_-]*\s*(?:=|:)\s*)([^\s,;]+)",
-    re.IGNORECASE,
+from decision_memory.db import ValidationError, build_source_id, session_file_hash
+from decision_memory.models import (
+    EvidenceSpan,
+    ExtractedClaim,
+    ExtractedClaimBundle,
+    Transcript,
+    TranscriptMessage,
+    stable_id,
 )
-BEARER_TOKEN_RE = re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
-EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+
+from .artifacts import redact_sensitive_text
+from .llm import ExtractedMemory, MemoryExtractor, OpenAIExtractor
+from .windows import DialogueWindow, build_dialogue_windows
+
+MIN_CONFIDENCE = 0.75
+COMPACT_WINDOW_THRESHOLD = 10
+COMPACT_WINDOW_MAX_CHARS = 3000
+SKIPPED_MEMORY_TYPES = {"noise"}
+
+
+@dataclass(slots=True)
+class SanitizedMemory:
+    memory_type: str
+    statement: str
+    proposal_summary: str | None
+    user_stance: str
+    refusal_reason: str | None
+    user_suggested_alternative: str | None
+    evidence_message_indices: list[int]
+    confidence: float
+    noise_reason: str | None
+
+
+@dataclass(slots=True)
+class ClaimAggregate:
+    memory: SanitizedMemory
+    span_ids_by_message_index: dict[int, str]
 
 
 def normalize_statement(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]+", " ", text.lower())).strip()
 
 
-def summarize(text: str, limit: int = 160) -> str:
-    compact = " ".join(text.split())
+def _redact_optional(text: str | None) -> str | None:
+    if text is None:
+        return None
+    return redact_sensitive_text(text)
+
+
+def _sanitize_memory(memory: ExtractedMemory) -> SanitizedMemory:
+    return SanitizedMemory(
+        memory_type=memory.memory_type,
+        statement=redact_sensitive_text(memory.statement),
+        proposal_summary=_redact_optional(memory.proposal_summary),
+        user_stance=memory.user_stance,
+        refusal_reason=_redact_optional(memory.refusal_reason),
+        user_suggested_alternative=_redact_optional(memory.user_suggested_alternative),
+        evidence_message_indices=list(memory.evidence_message_indices),
+        confidence=memory.confidence,
+        noise_reason=_redact_optional(memory.noise_reason),
+    )
+
+
+def summarize_memory(memory: SanitizedMemory, limit: int = 240) -> str:
+    parts = [memory.statement]
+    if memory.refusal_reason:
+        parts.append(f"Reason: {memory.refusal_reason}")
+    if memory.user_suggested_alternative:
+        parts.append(f"Alternative: {memory.user_suggested_alternative}")
+    compact = " ".join(" ".join(part.split()) for part in parts if part and part.strip())
     if len(compact) <= limit:
         return compact
     return compact[: limit - 3].rstrip() + "..."
 
 
-def derive_object(text: str, claim_type: str) -> str:
-    lowered = text.lower()
-    if claim_type == "preference" and "prefer" in lowered:
-        parts = re.split(r"prefer", text, maxsplit=1, flags=re.IGNORECASE)
-        if len(parts) > 1:
-            return parts[1].strip(" .")
-    if claim_type == "decision" and "use" in lowered:
-        parts = re.split(r"use", text, maxsplit=1, flags=re.IGNORECASE)
-        if len(parts) > 1:
-            return parts[1].strip(" .")
-    return text.strip()
+def _span_for_message(source_id: str, message: TranscriptMessage) -> EvidenceSpan:
+    text = redact_sensitive_text(message.text)
+    normalized = normalize_statement(text)
+    span_id = stable_id(source_id, message.message_index, normalized)
+    return EvidenceSpan(
+        span_id=span_id,
+        source_id=source_id,
+        speaker=message.speaker,
+        message_index=message.message_index,
+        text=text,
+        timestamp=message.timestamp,
+    )
 
 
-def redact_sensitive_text(text: str) -> str:
-    redacted = SECRET_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}[REDACTED]", text)
-    redacted = BEARER_TOKEN_RE.sub(lambda match: f"{match.group(1)}[REDACTED]", redacted)
-    return EMAIL_RE.sub("[REDACTED_EMAIL]", redacted)
+def _metadata_json(memory: SanitizedMemory, evidence_message_indices: list[int]) -> str:
+    return json.dumps(
+        {
+            "extractor": "openai_structured",
+            "proposal_summary": memory.proposal_summary,
+            "user_stance": memory.user_stance,
+            "refusal_reason": memory.refusal_reason,
+            "user_suggested_alternative": memory.user_suggested_alternative,
+            "evidence_message_indices": evidence_message_indices,
+            "noise_reason": memory.noise_reason,
+        },
+        sort_keys=True,
+    )
 
 
-def extract_claims(transcript: Transcript) -> tuple[list[ExtractedClaim], list[EvidenceSpan]]:
-    frames = build_evidence_frames(transcript)
+def _claim_for_aggregate(
+    transcript: Transcript,
+    key: tuple[str, str],
+    aggregate: ClaimAggregate,
+    spans_by_id: dict[str, EvidenceSpan],
+) -> ExtractedClaim:
+    memory_type, normalized_statement = key
+    sorted_span_ids = _sorted_span_ids(aggregate, spans_by_id)
+    evidence_spans = [spans_by_id[span_id] for span_id in sorted_span_ids]
+    evidence_message_indices = [span.message_index for span in evidence_spans]
+    return ExtractedClaim(
+        claim_id=stable_id(transcript.session.session_id, memory_type, normalized_statement),
+        claim_type=memory_type,
+        subject="frank",
+        predicate=memory_type,
+        object=aggregate.memory.statement,
+        normalized_statement=normalized_statement,
+        rationale_summary=summarize_memory(aggregate.memory),
+        status="active",
+        confidence=aggregate.memory.confidence,
+        created_at=evidence_spans[0].timestamp if evidence_spans else None,
+        last_supported_at=evidence_spans[-1].timestamp if evidence_spans else None,
+        extractor_metadata_json=_metadata_json(aggregate.memory, evidence_message_indices),
+    )
+
+
+def _sorted_span_ids(
+    aggregate: ClaimAggregate,
+    spans_by_id: dict[str, EvidenceSpan],
+) -> list[str]:
+    return [
+        span_id
+        for _message_index, span_id in sorted(
+            aggregate.span_ids_by_message_index.items(),
+            key=lambda item: (item[0], spans_by_id[item[1]].span_id),
+        )
+    ]
+
+
+def _should_keep(memory: ExtractedMemory, min_confidence: float) -> bool:
+    if memory.memory_type in SKIPPED_MEMORY_TYPES:
+        return False
+    if memory.confidence < min_confidence:
+        return False
+    return bool(memory.statement.strip())
+
+
+def _compact_dialogue_windows(windows: list[DialogueWindow]) -> list[DialogueWindow]:
+    if len(windows) <= COMPACT_WINDOW_THRESHOLD:
+        return windows
+
+    compacted: list[DialogueWindow] = []
+    current_messages: list[TranscriptMessage] = []
+    current_indices: set[int] = set()
+
+    def flush_current() -> None:
+        nonlocal current_messages, current_indices
+        if len(current_messages) >= 2:
+            compacted.append(
+                DialogueWindow(
+                    window_id="-".join(str(message.message_index) for message in current_messages),
+                    messages=current_messages,
+                )
+            )
+        current_messages = []
+        current_indices = set()
+
+    for window in windows:
+        additions = [
+            message for message in window.messages if message.message_index not in current_indices
+        ]
+        candidate_messages = [*current_messages, *additions]
+        candidate = DialogueWindow(
+            window_id="-".join(str(message.message_index) for message in candidate_messages),
+            messages=candidate_messages,
+        )
+        if current_messages and len(candidate.prompt_text()) > COMPACT_WINDOW_MAX_CHARS:
+            flush_current()
+        for message in window.messages:
+            if message.message_index not in current_indices:
+                current_messages.append(message)
+                current_indices.add(message.message_index)
+    flush_current()
+
+    return compacted
+
+
+def extract_claims(
+    transcript: Transcript,
+    *,
+    extractor: MemoryExtractor | None = None,
+    min_confidence: float = MIN_CONFIDENCE,
+) -> ExtractedClaimBundle:
+    active_extractor = extractor or OpenAIExtractor.from_env()
     file_hash = session_file_hash(transcript.session.session_file)
-    source_id = build_source_id(transcript.session.source_type, transcript.session.session_id, file_hash)
+    source_id = build_source_id(
+        transcript.session.source_type, transcript.session.session_id, file_hash
+    )
+    messages_by_index = {message.message_index: message for message in transcript.messages}
+
+    spans_by_id: dict[str, EvidenceSpan] = {}
+    aggregates: dict[tuple[str, str], ClaimAggregate] = {}
+    claim_keys: list[tuple[str, str]] = []
+
+    for window in _compact_dialogue_windows(build_dialogue_windows(transcript)):
+        batch = active_extractor.extract_window(window)
+        for memory in batch.memories:
+            if not _should_keep(memory, min_confidence):
+                continue
+            sanitized_memory = _sanitize_memory(memory)
+            normalized_statement = normalize_statement(sanitized_memory.statement)
+            if not normalized_statement:
+                continue
+            key = (sanitized_memory.memory_type, normalized_statement)
+            if key not in aggregates:
+                aggregates[key] = ClaimAggregate(sanitized_memory, {})
+                claim_keys.append(key)
+            elif sanitized_memory.confidence > aggregates[key].memory.confidence:
+                aggregates[key].memory.confidence = sanitized_memory.confidence
+
+            aggregate = aggregates[key]
+            for message_index in sanitized_memory.evidence_message_indices:
+                message = messages_by_index.get(message_index)
+                if message is None:
+                    raise ValidationError(f"unknown evidence message index {message_index}")
+                span = _span_for_message(source_id, message)
+                spans_by_id.setdefault(span.span_id, span)
+                aggregate.span_ids_by_message_index[message.message_index] = span.span_id
+
     claims: list[ExtractedClaim] = []
-    spans: list[EvidenceSpan] = []
-    for frame in frames:
-        text = redact_sensitive_text(frame.text)
-        normalized = normalize_statement(text)
-        span_id = stable_id(source_id, frame.message_index, normalized)
-        claim_id = stable_id(transcript.session.session_id, frame.message_index, normalized)
-        spans.append(EvidenceSpan(span_id, source_id, frame.speaker, frame.message_index, text, frame.timestamp))
-        claims.append(ExtractedClaim(
-            claim_id=claim_id,
-            claim_type=frame.claim_type,
-            subject="frank" if frame.authority == "user" else "accepted_assistant_proposal",
-            predicate=frame.claim_type,
-            object=derive_object(text, frame.claim_type),
-            normalized_statement=normalized,
-            rationale_summary=summarize(text),
-            status="active",
-            confidence=1.0 if frame.authority == "user" else 0.9,
-            created_at=frame.timestamp,
-            last_supported_at=frame.timestamp,
-            extractor_metadata_json=json.dumps({"authority": frame.authority, "speaker": frame.speaker, "message_index": frame.message_index}, sort_keys=True),
-        ))
-    return claims, spans
+    claim_evidence: dict[str, list[str]] = {}
+    used_span_ids: set[str] = set()
+    for key in claim_keys:
+        aggregate = aggregates[key]
+        span_ids = _sorted_span_ids(aggregate, spans_by_id)
+        if not span_ids:
+            raise ValidationError("extracted memory requires at least one evidence span")
+        claim = _claim_for_aggregate(transcript, key, aggregate, spans_by_id)
+        claims.append(claim)
+        claim_evidence[claim.claim_id] = span_ids
+        used_span_ids.update(span_ids)
+
+    return ExtractedClaimBundle(
+        claims=claims,
+        spans=sorted(
+            (span for span_id, span in spans_by_id.items() if span_id in used_span_ids),
+            key=lambda span: (span.message_index, span.span_id),
+        ),
+        claim_evidence=claim_evidence,
+    )

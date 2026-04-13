@@ -22,13 +22,14 @@ def test_assert_not_on_main_blocks_explicit_main_branch():
         service.assert_not_on_main("main")
 
 
-def test_ingest_sessions_allows_data_ingest_on_main_branch(tmp_path, monkeypatch):
+def test_ingest_sessions_allows_data_ingest_on_main_branch(tmp_path, monkeypatch, memory_extractor):
     monkeypatch.setattr(service, "current_branch", lambda: "main")
 
     result = service.ingest_sessions(
         str(tmp_path / "decision-memory.db"),
         claude_dir="tests/fixtures",
         codex_dir="tests/fixtures",
+        extractor=memory_extractor,
     )
 
     assert result["sources"] == 2
