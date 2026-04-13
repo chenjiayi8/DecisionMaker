@@ -69,11 +69,16 @@ def _transcript(messages: list[tuple[str, str]]) -> Transcript:
 
 
 def test_dialogue_windows_include_proposal_and_user_response():
-    transcript = _transcript([
-        ("user", "How should we reduce noise?"),
-        ("assistant", "We can store tool usage approvals as process memories."),
-        ("user", "No, I do not need tool usage approvals in memory. Use OpenAI structured output."),
-    ])
+    transcript = _transcript(
+        [
+            ("user", "How should we reduce noise?"),
+            ("assistant", "We can store tool usage approvals as process memories."),
+            (
+                "user",
+                "No, I do not need tool usage approvals in memory. Use OpenAI structured output.",
+            ),
+        ]
+    )
 
     windows = build_dialogue_windows(transcript)
 
@@ -82,11 +87,13 @@ def test_dialogue_windows_include_proposal_and_user_response():
 
 
 def test_dialogue_windows_skip_operational_artifacts():
-    transcript = _transcript([
-        ("user", "<subagent_notification> noisy payload"),
-        ("assistant", "We should use raw_sql for exploratory AI queries."),
-        ("user", "yes"),
-    ])
+    transcript = _transcript(
+        [
+            ("user", "<subagent_notification> noisy payload"),
+            ("assistant", "We should use raw_sql for exploratory AI queries."),
+            ("user", "yes"),
+        ]
+    )
 
     windows = build_dialogue_windows(transcript)
 
@@ -255,10 +262,12 @@ def test_openai_extractor_uses_pydantic_parse_boundary():
     extractor = OpenAIExtractor(client=_FakeClient(), model="gpt-5.4-mini")
     window = DialogueWindow(
         window_id="0-1",
-        messages=_transcript([
-            ("assistant", "Use raw_sql for exploratory AI queries."),
-            ("user", "yes"),
-        ]).messages,
+        messages=_transcript(
+            [
+                ("assistant", "Use raw_sql for exploratory AI queries."),
+                ("user", "yes"),
+            ]
+        ).messages,
     )
 
     result = extractor.extract_window(window)
@@ -270,10 +279,12 @@ def test_openai_extractor_rejects_out_of_window_evidence_index():
     extractor = OpenAIExtractor(client=_FakeOutOfWindowClient(), model="gpt-5.4-mini")
     window = DialogueWindow(
         window_id="0-1",
-        messages=_transcript([
-            ("assistant", "Use raw_sql for exploratory AI queries."),
-            ("user", "yes"),
-        ]).messages,
+        messages=_transcript(
+            [
+                ("assistant", "Use raw_sql for exploratory AI queries."),
+                ("user", "yes"),
+            ]
+        ).messages,
     )
 
     with pytest.raises(ValidationError, match="outside dialogue window"):
@@ -284,10 +295,12 @@ def test_openai_extractor_wraps_parse_exception():
     extractor = OpenAIExtractor(client=_FakeFailingClient(), model="gpt-5.4-mini")
     window = DialogueWindow(
         window_id="0-1",
-        messages=_transcript([
-            ("assistant", "Use raw_sql for exploratory AI queries."),
-            ("user", "yes"),
-        ]).messages,
+        messages=_transcript(
+            [
+                ("assistant", "Use raw_sql for exploratory AI queries."),
+                ("user", "yes"),
+            ]
+        ).messages,
     )
 
     with pytest.raises(ValidationError, match="OpenAI memory extraction failed"):
@@ -298,11 +311,56 @@ def test_openai_extractor_rejects_missing_structured_output():
     extractor = OpenAIExtractor(client=_FakeNoParsedClient(), model="gpt-5.4-mini")
     window = DialogueWindow(
         window_id="0-1",
-        messages=_transcript([
-            ("assistant", "Use raw_sql for exploratory AI queries."),
-            ("user", "yes"),
-        ]).messages,
+        messages=_transcript(
+            [
+                ("assistant", "Use raw_sql for exploratory AI queries."),
+                ("user", "yes"),
+            ]
+        ).messages,
     )
 
     with pytest.raises(ValidationError, match="no structured output"):
         extractor.extract_window(window)
+
+
+class _FakeCapturingResponses:
+    def __init__(self) -> None:
+        self.inputs: list[str] = []
+
+    def parse(self, **kwargs):
+        self.inputs.append(kwargs["input"])
+
+        class _Response:
+            output_parsed = ExtractedMemoryBatch(memories=[])
+
+        return _Response()
+
+
+class _FakeCapturingClient:
+    def __init__(self) -> None:
+        self.responses = _FakeCapturingResponses()
+
+
+def test_openai_extractor_redacts_sensitive_prompt_input():
+    client = _FakeCapturingClient()
+    extractor = OpenAIExtractor(client=client, model="gpt-5.4-mini")
+    window = DialogueWindow(
+        window_id="0-1",
+        messages=_transcript(
+            [
+                ("assistant", "Use api_key=raw-secret-value for frank@example.com."),
+                ("user", "Yes, send it to frank@example.com."),
+            ]
+        ).messages,
+    )
+
+    extractor.extract_window(window)
+
+    [prompt] = client.responses.inputs
+    assert "[0] assistant:" in prompt
+    assert "[1] user:" in prompt
+    assert "api_key=raw-secret-value" not in prompt
+    assert "raw-secret-value" not in prompt
+    assert "frank@example.com" not in prompt
+    assert "api_key=[REDACTED]" in prompt
+    assert "[REDACTED_EMAIL]" in prompt

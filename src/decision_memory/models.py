@@ -56,16 +56,6 @@ class EvidenceSpan:
 
 
 @dataclass(slots=True)
-class EvidenceFrame:
-    speaker: str
-    text: str
-    authority: str
-    message_index: int
-    timestamp: str | None
-    claim_type: str
-
-
-@dataclass(slots=True)
 class ExtractedClaim:
     claim_id: str
     claim_type: str

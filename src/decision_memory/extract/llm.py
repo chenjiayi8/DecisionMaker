@@ -7,9 +7,12 @@ from openai import OpenAI
 from pydantic import BaseModel, Field, field_validator
 
 from decision_memory.db import ValidationError
+from decision_memory.extract.artifacts import redact_sensitive_text
 from decision_memory.extract.windows import DialogueWindow
 
-MemoryType = Literal["decision", "preference", "constraint", "refusal", "alternative", "process_pattern", "noise"]
+MemoryType = Literal[
+    "decision", "preference", "constraint", "refusal", "alternative", "process_pattern", "noise"
+]
 UserStance = Literal["accepted", "refused", "revised", "unrelated", "unclear"]
 EvidenceMessageIndex = Annotated[int, Field(ge=0)]
 
@@ -50,8 +53,7 @@ class ExtractedMemoryBatch(BaseModel):
 
 
 class MemoryExtractor(Protocol):
-    def extract_window(self, window: DialogueWindow) -> ExtractedMemoryBatch:
-        ...
+    def extract_window(self, window: DialogueWindow) -> ExtractedMemoryBatch: ...
 
 
 class OpenAIExtractor:
@@ -75,7 +77,7 @@ class OpenAIExtractor:
             response = self.client.responses.parse(
                 model=self.model,
                 instructions=EXTRACTION_INSTRUCTIONS,
-                input=window.prompt_text(),
+                input=redact_sensitive_text(window.prompt_text()),
                 text_format=ExtractedMemoryBatch,
             )
         except Exception as exc:

@@ -2,6 +2,20 @@ from __future__ import annotations
 
 import re
 
+SECRET_ASSIGNMENT_RE = re.compile(
+    r"\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key)[A-Za-z0-9_-]*\s*(?:=|:)\s*)([^\s,;]+)",
+    re.IGNORECASE,
+)
+BEARER_TOKEN_RE = re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+
+
+def redact_sensitive_text(text: str) -> str:
+    redacted = SECRET_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}[REDACTED]", text)
+    redacted = BEARER_TOKEN_RE.sub(lambda match: f"{match.group(1)}[REDACTED]", redacted)
+    return EMAIL_RE.sub("[REDACTED_EMAIL]", redacted)
+
+
 NOISE_SUBSTRINGS = (
     "<tool_use_error>",
     "<subagent_notification>",
