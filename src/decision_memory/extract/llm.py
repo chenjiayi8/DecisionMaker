@@ -79,6 +79,7 @@ class OpenAIExtractor:
                 instructions=EXTRACTION_INSTRUCTIONS,
                 input=redact_sensitive_text(window.prompt_text()),
                 text_format=ExtractedMemoryBatch,
+                store=False,
             )
         except Exception as exc:
             raise ValidationError(f"OpenAI memory extraction failed: {exc}") from exc

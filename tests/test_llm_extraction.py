@@ -203,6 +203,7 @@ class _FakeResponses:
             )
 
         assert kwargs["text_format"] is ExtractedMemoryBatch
+        assert kwargs["store"] is False
         assert "raw_sql" in kwargs["input"]
         return _Response()
 
