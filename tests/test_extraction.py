@@ -270,3 +270,23 @@ def test_extract_claims_merges_duplicate_claims_and_sorts_evidence_links(tmp_pat
     assert [span.message_index for span in bundle.spans] == [0, 1, 2]
     linked_spans = bundle.claim_evidence[claim.claim_id]
     assert linked_spans == [span.span_id for span in bundle.spans]
+
+
+def test_extract_claims_compacts_many_real_session_windows(tmp_path):
+    fixture = tmp_path / "many.jsonl"
+    messages: list[tuple[str, str]] = []
+    for index in range(12):
+        messages.extend(
+            [
+                ("assistant", f"Proposal {index}: use raw_sql for exploration."),
+                ("user", "Yes, that works."),
+            ]
+        )
+    _write_claude_fixture(fixture, messages)
+    extractor = FakeExtractor()
+
+    bundle = extract_claims(parse_claude_session(fixture), extractor=extractor)
+
+    assert bundle.claims == []
+    assert len(extractor.windows) < 12
+    assert all(len(window.prompt_text()) <= 3000 for window in extractor.windows)

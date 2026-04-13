@@ -16,9 +16,11 @@ from decision_memory.models import (
 
 from .artifacts import redact_sensitive_text
 from .llm import ExtractedMemory, MemoryExtractor, OpenAIExtractor
-from .windows import build_dialogue_windows
+from .windows import DialogueWindow, build_dialogue_windows
 
 MIN_CONFIDENCE = 0.75
+COMPACT_WINDOW_THRESHOLD = 10
+COMPACT_WINDOW_MAX_CHARS = 3000
 SKIPPED_MEMORY_TYPES = {"noise"}
 
 
@@ -153,6 +155,46 @@ def _should_keep(memory: ExtractedMemory, min_confidence: float) -> bool:
     return bool(memory.statement.strip())
 
 
+def _compact_dialogue_windows(windows: list[DialogueWindow]) -> list[DialogueWindow]:
+    if len(windows) <= COMPACT_WINDOW_THRESHOLD:
+        return windows
+
+    compacted: list[DialogueWindow] = []
+    current_messages: list[TranscriptMessage] = []
+    current_indices: set[int] = set()
+
+    def flush_current() -> None:
+        nonlocal current_messages, current_indices
+        if len(current_messages) >= 2:
+            compacted.append(
+                DialogueWindow(
+                    window_id="-".join(str(message.message_index) for message in current_messages),
+                    messages=current_messages,
+                )
+            )
+        current_messages = []
+        current_indices = set()
+
+    for window in windows:
+        additions = [
+            message for message in window.messages if message.message_index not in current_indices
+        ]
+        candidate_messages = [*current_messages, *additions]
+        candidate = DialogueWindow(
+            window_id="-".join(str(message.message_index) for message in candidate_messages),
+            messages=candidate_messages,
+        )
+        if current_messages and len(candidate.prompt_text()) > COMPACT_WINDOW_MAX_CHARS:
+            flush_current()
+        for message in window.messages:
+            if message.message_index not in current_indices:
+                current_messages.append(message)
+                current_indices.add(message.message_index)
+    flush_current()
+
+    return compacted
+
+
 def extract_claims(
     transcript: Transcript,
     *,
@@ -170,7 +212,7 @@ def extract_claims(
     aggregates: dict[tuple[str, str], ClaimAggregate] = {}
     claim_keys: list[tuple[str, str]] = []
 
-    for window in build_dialogue_windows(transcript):
+    for window in _compact_dialogue_windows(build_dialogue_windows(transcript)):
         batch = active_extractor.extract_window(window)
         for memory in batch.memories:
             if not _should_keep(memory, min_confidence):

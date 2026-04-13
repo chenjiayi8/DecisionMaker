@@ -29,6 +29,13 @@ NOISE_SUBSTRINGS = (
     "<command-args>",
     "<local-command-",
     "<persisted-output>",
+    "<skill>",
+    "</skill>",
+    "<user_shell_command>",
+    "</user_shell_command>",
+    "<turn_aborted>",
+    "Launching skill:",
+    "[OMX_TMUX_INJECT]",
 )
 
 NOISE_REGEXES = (
@@ -39,6 +46,8 @@ NOISE_REGEXES = (
     re.compile(r"\bFound '.+' in \d+ sessions\b", re.IGNORECASE),
     re.compile(r"\bResume:\s+cd\b", re.IGNORECASE),
     re.compile(r"\bOutput too large \(", re.IGNORECASE),
+    re.compile(r"^Task #\d+ created successfully:", re.IGNORECASE),
+    re.compile(r"^Updated task #\d+ status", re.IGNORECASE),
 )
 
 
@@ -49,5 +58,7 @@ def is_operational_artifact(text: str) -> bool:
     if any(marker in compact for marker in NOISE_SUBSTRINGS):
         return True
     if any(regex.search(compact) for regex in NOISE_REGEXES):
+        return True
+    if len(compact) > 8000 and re.match(r"^\d+\s+#\s+", compact):
         return True
     return False

@@ -6,6 +6,8 @@ from decision_memory.models import Transcript, TranscriptMessage
 
 from .artifacts import is_operational_artifact
 
+MAX_DIALOGUE_WINDOW_CHARS = 4500
+
 
 @dataclass(slots=True)
 class DialogueWindow:
@@ -38,9 +40,15 @@ def build_dialogue_windows(transcript: Transcript) -> list[DialogueWindow]:
             window_messages.append(usable[position + 1])
         if len(window_messages) < 2:
             continue
+        window = DialogueWindow(
+            window_id="-".join(str(item.message_index) for item in window_messages),
+            messages=window_messages,
+        )
+        if len(window.prompt_text()) > MAX_DIALOGUE_WINDOW_CHARS:
+            continue
         key = tuple(item.message_index for item in window_messages)
         if key in seen:
             continue
         seen.add(key)
-        windows.append(DialogueWindow(window_id="-".join(str(index) for index in key), messages=window_messages))
+        windows.append(window)
     return windows

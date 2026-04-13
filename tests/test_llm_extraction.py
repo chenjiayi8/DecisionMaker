@@ -101,6 +101,28 @@ def test_dialogue_windows_skip_operational_artifacts():
     assert [message.message_index for message in windows[0].messages] == [1, 2]
 
 
+def test_artifact_prefilter_removes_skill_status_and_long_numbered_docs():
+    long_numbered_doc = "1 # Decision Knowledge Base\n" + ("2 content\n" * 900)
+
+    assert is_operational_artifact("<skill>\n<name>brainstorming</name>\n</skill>")
+    assert is_operational_artifact("Launching skill: superpowers:brainstorming")
+    assert is_operational_artifact("Task #1 created successfully: Review design spec coverage")
+    assert is_operational_artifact("Updated task #3 status")
+    assert is_operational_artifact(long_numbered_doc)
+
+
+def test_dialogue_windows_skip_oversized_context_windows():
+    transcript = _transcript(
+        [
+            ("user", "How should we reduce noise?"),
+            ("assistant", "We should use raw_sql."),
+            ("user", "Yes. " * 2000),
+        ]
+    )
+
+    assert build_dialogue_windows(transcript) == []
+
+
 def test_extracted_memory_schema_has_no_should_store_field():
     memory = ExtractedMemory(
         memory_type="refusal",
