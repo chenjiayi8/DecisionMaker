@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError as PydanticValidationError
+
+from decision_memory.db import ValidationError
+from decision_memory.extract import llm
 from decision_memory.extract.artifacts import is_operational_artifact
-from decision_memory.extract.windows import build_dialogue_windows
+from decision_memory.extract.llm import ExtractedMemory, ExtractedMemoryBatch, OpenAIExtractor
+from decision_memory.extract.windows import DialogueWindow, build_dialogue_windows
 from decision_memory.models import ProjectIdentity, SessionRecord, Transcript, TranscriptMessage
 
 
@@ -86,3 +92,217 @@ def test_dialogue_windows_skip_operational_artifacts():
 
     assert len(windows) == 1
     assert [message.message_index for message in windows[0].messages] == [1, 2]
+
+
+def test_extracted_memory_schema_has_no_should_store_field():
+    memory = ExtractedMemory(
+        memory_type="refusal",
+        statement="Do not store tool usage approvals in memory.",
+        proposal_summary="Store tool usage approvals as process memories.",
+        user_stance="refused",
+        refusal_reason="Tool usage approvals are not useful durable memory.",
+        user_suggested_alternative="Use OpenAI structured output with confidence.",
+        evidence_message_indices=[1, 2],
+        confidence=0.91,
+        noise_reason=None,
+    )
+
+    payload = memory.model_dump()
+    assert "should_store" not in payload
+    assert payload["confidence"] == 0.91
+
+
+def test_extracted_memory_rejects_blank_statement():
+    with pytest.raises(PydanticValidationError):
+        ExtractedMemory(
+            memory_type="decision",
+            statement="   ",
+            user_stance="accepted",
+            evidence_message_indices=[0],
+            confidence=0.8,
+        )
+
+
+def test_extracted_memory_rejects_empty_evidence_list():
+    with pytest.raises(PydanticValidationError):
+        ExtractedMemory(
+            memory_type="decision",
+            statement="Use raw_sql for exploratory AI queries.",
+            user_stance="accepted",
+            evidence_message_indices=[],
+            confidence=0.8,
+        )
+
+
+def test_extracted_memory_rejects_negative_evidence_index():
+    with pytest.raises(PydanticValidationError):
+        ExtractedMemory(
+            memory_type="decision",
+            statement="Use raw_sql for exploratory AI queries.",
+            user_stance="accepted",
+            evidence_message_indices=[-1],
+            confidence=0.8,
+        )
+
+
+def test_openai_extractor_requires_api_key(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with pytest.raises(ValidationError, match="OPENAI_API_KEY"):
+        OpenAIExtractor.from_env()
+
+
+def test_openai_extractor_requires_non_blank_api_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "   ")
+
+    with pytest.raises(ValidationError, match="OPENAI_API_KEY"):
+        OpenAIExtractor.from_env()
+
+
+def test_openai_extractor_blank_model_env_falls_back_to_default(monkeypatch):
+    created_clients = []
+    monkeypatch.setenv("OPENAI_API_KEY", " test-key ")
+    monkeypatch.setenv("DECISION_MEMORY_OPENAI_MODEL", "")
+
+    def _fake_openai(**kwargs):
+        created_clients.append(kwargs)
+        return _FakeClient()
+
+    monkeypatch.setattr(llm, "OpenAI", _fake_openai)
+
+    extractor = OpenAIExtractor.from_env()
+
+    assert extractor.model == llm.DEFAULT_MODEL
+    assert created_clients == [{"api_key": "test-key"}]
+
+
+class _FakeResponses:
+    def parse(self, **kwargs):
+        class _Response:
+            output_parsed = ExtractedMemoryBatch(
+                memories=[
+                    ExtractedMemory(
+                        memory_type="decision",
+                        statement="Use raw_sql for exploratory AI queries.",
+                        proposal_summary="Use raw_sql for exploratory AI queries.",
+                        user_stance="accepted",
+                        refusal_reason=None,
+                        user_suggested_alternative=None,
+                        evidence_message_indices=[0, 1],
+                        confidence=0.88,
+                        noise_reason=None,
+                    )
+                ]
+            )
+
+        assert kwargs["text_format"] is ExtractedMemoryBatch
+        assert "raw_sql" in kwargs["input"]
+        return _Response()
+
+
+class _FakeClient:
+    responses = _FakeResponses()
+
+
+class _FakeOutOfWindowResponses:
+    def parse(self, **kwargs):
+        class _Response:
+            output_parsed = ExtractedMemoryBatch(
+                memories=[
+                    ExtractedMemory(
+                        memory_type="decision",
+                        statement="Use raw_sql for exploratory AI queries.",
+                        proposal_summary="Use raw_sql for exploratory AI queries.",
+                        user_stance="accepted",
+                        refusal_reason=None,
+                        user_suggested_alternative=None,
+                        evidence_message_indices=[99],
+                        confidence=0.88,
+                        noise_reason=None,
+                    )
+                ]
+            )
+
+        return _Response()
+
+
+class _FakeOutOfWindowClient:
+    responses = _FakeOutOfWindowResponses()
+
+
+class _FakeFailingResponses:
+    def parse(self, **kwargs):
+        raise RuntimeError("network unavailable")
+
+
+class _FakeFailingClient:
+    responses = _FakeFailingResponses()
+
+
+class _FakeNoParsedResponses:
+    def parse(self, **kwargs):
+        class _Response:
+            output_parsed = None
+
+        return _Response()
+
+
+class _FakeNoParsedClient:
+    responses = _FakeNoParsedResponses()
+
+
+def test_openai_extractor_uses_pydantic_parse_boundary():
+    extractor = OpenAIExtractor(client=_FakeClient(), model="gpt-5.4-mini")
+    window = DialogueWindow(
+        window_id="0-1",
+        messages=_transcript([
+            ("assistant", "Use raw_sql for exploratory AI queries."),
+            ("user", "yes"),
+        ]).messages,
+    )
+
+    result = extractor.extract_window(window)
+
+    assert result.memories[0].statement == "Use raw_sql for exploratory AI queries."
+
+
+def test_openai_extractor_rejects_out_of_window_evidence_index():
+    extractor = OpenAIExtractor(client=_FakeOutOfWindowClient(), model="gpt-5.4-mini")
+    window = DialogueWindow(
+        window_id="0-1",
+        messages=_transcript([
+            ("assistant", "Use raw_sql for exploratory AI queries."),
+            ("user", "yes"),
+        ]).messages,
+    )
+
+    with pytest.raises(ValidationError, match="outside dialogue window"):
+        extractor.extract_window(window)
+
+
+def test_openai_extractor_wraps_parse_exception():
+    extractor = OpenAIExtractor(client=_FakeFailingClient(), model="gpt-5.4-mini")
+    window = DialogueWindow(
+        window_id="0-1",
+        messages=_transcript([
+            ("assistant", "Use raw_sql for exploratory AI queries."),
+            ("user", "yes"),
+        ]).messages,
+    )
+
+    with pytest.raises(ValidationError, match="OpenAI memory extraction failed"):
+        extractor.extract_window(window)
+
+
+def test_openai_extractor_rejects_missing_structured_output():
+    extractor = OpenAIExtractor(client=_FakeNoParsedClient(), model="gpt-5.4-mini")
+    window = DialogueWindow(
+        window_id="0-1",
+        messages=_transcript([
+            ("assistant", "Use raw_sql for exploratory AI queries."),
+            ("user", "yes"),
+        ]).messages,
+    )
+
+    with pytest.raises(ValidationError, match="no structured output"):
+        extractor.extract_window(window)
