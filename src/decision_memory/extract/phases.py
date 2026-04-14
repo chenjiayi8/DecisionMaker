@@ -20,10 +20,25 @@ END_MARKERS = (
     re.compile(r"\bwriting the design\b", re.IGNORECASE),
     re.compile(r"\bdesign doc written\b", re.IGNORECASE),
     re.compile(r"\bSpec written\b", re.IGNORECASE),
-    re.compile(r"\bwriting-plans\b", re.IGNORECASE),
-    re.compile(r"\bimplementation plan\b", re.IGNORECASE),
+    re.compile(r"(?:/)?superpowers:writing-plans\b", re.IGNORECASE),
     re.compile(r"\bUsing\b.*\bwriting-plans\b.*\bnext\b", re.IGNORECASE),
     re.compile(r"\bLaunching skill:\s*.*writing-plans\b", re.IGNORECASE),
+)
+
+NEGATED_END_MARKERS = (
+    re.compile(r"\bno\b[^.\n]{0,40}\bspec\b[^.\n]{0,20}\bwritten\b[^.\n]{0,20}\byet\b", re.IGNORECASE),
+    re.compile(
+        r"\bno\b[^.\n]{0,40}\bdesign doc\b[^.\n]{0,20}\bwritten\b[^.\n]{0,20}\byet\b",
+        re.IGNORECASE,
+    ),
+)
+
+IMPLEMENTATION_START_MARKERS = (
+    re.compile(r"\bI followed the implementation plan\b", re.IGNORECASE),
+    re.compile(r"\bimplementation status\b", re.IGNORECASE),
+    re.compile(r"\btests? passed\b", re.IGNORECASE),
+    re.compile(r"\bworking tree is clean\b", re.IGNORECASE),
+    re.compile(r"\bnow implement\b", re.IGNORECASE),
 )
 
 
@@ -42,6 +57,10 @@ def _matches_any(text: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     return any(pattern.search(text) for pattern in patterns)
 
 
+def _is_end_marker(text: str) -> bool:
+    return _matches_any(text, END_MARKERS) and not _matches_any(text, NEGATED_END_MARKERS)
+
+
 def _first_start(messages: list[TranscriptMessage]) -> int | None:
     for position, message in enumerate(messages):
         if _matches_any(message.text, START_MARKERS):
@@ -50,8 +69,13 @@ def _first_start(messages: list[TranscriptMessage]) -> int | None:
 
 
 def _last_end_after(messages: list[TranscriptMessage], start_position: int) -> int | None:
-    for position in range(len(messages) - 1, start_position, -1):
-        if _matches_any(messages[position].text, END_MARKERS):
+    search_stop = len(messages)
+    for position in range(start_position + 1, len(messages)):
+        if _matches_any(messages[position].text, IMPLEMENTATION_START_MARKERS):
+            search_stop = position
+            break
+    for position in range(search_stop - 1, start_position, -1):
+        if _is_end_marker(messages[position].text):
             return position
     return None
 

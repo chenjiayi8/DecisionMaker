@@ -275,7 +275,7 @@ def extraction_phase_exists_for_session(
           AND sources.project_name = ?
           AND extraction_phases.phase = ?
           AND extraction_phases.phase_start_index = ?
-          AND extraction_phases.phase_end_index = ?
+          AND extraction_phases.phase_end_index <= ?
         LIMIT 1
         """,
         (

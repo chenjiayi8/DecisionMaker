@@ -185,7 +185,7 @@ def test_extract_claims_drops_transient_operational_status_claims(tmp_path):
     assert bundle.claim_evidence == {}
 
 
-def test_extract_claims_keeps_durable_override_from_proposal_summary(tmp_path):
+def test_extract_claims_drops_operational_wrapper_even_with_durable_proposal_summary(tmp_path):
     fixture = tmp_path / "durable-proposal.jsonl"
     _write_claude_fixture(
         fixture,
@@ -211,8 +211,9 @@ def test_extract_claims_keeps_durable_override_from_proposal_summary(tmp_path):
 
     bundle = extract_claims(parse_claude_session(fixture), extractor=FakeExtractor(batch))
 
-    assert len(bundle.claims) == 1
-    assert bundle.claims[0].claim_type == "preference"
+    assert bundle.claims == []
+    assert bundle.spans == []
+    assert bundle.claim_evidence == {}
 
 
 def test_extract_claims_keeps_durable_design_claims_with_phase_metadata(tmp_path):

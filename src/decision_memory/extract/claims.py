@@ -160,10 +160,9 @@ def _matches_any(text: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
 
 
 def _is_transient_operational_memory(memory: SanitizedMemory) -> bool:
-    text = _classifier_text(memory)
-    if _matches_any(text, DURABLE_OVERRIDE_PATTERNS):
+    if _matches_any(memory.statement, DURABLE_OVERRIDE_PATTERNS):
         return False
-    return _matches_any(text, TRANSIENT_OPERATIONAL_PATTERNS)
+    return _matches_any(_classifier_text(memory), TRANSIENT_OPERATIONAL_PATTERNS)
 
 
 def _claim_for_aggregate(
