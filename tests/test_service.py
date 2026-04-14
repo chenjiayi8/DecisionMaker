@@ -165,3 +165,45 @@ def test_ingest_sessions_skips_recorded_design_phase_after_session_file_append(
     with db.connect(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) AS n FROM claims").fetchone()["n"] == 1
         assert conn.execute("SELECT COUNT(*) AS n FROM extraction_phases").fetchone()["n"] == 1
+
+
+def test_ingest_sessions_skips_recorded_design_phase_after_relative_then_absolute_path(
+    tmp_path,
+    monkeypatch,
+    memory_extractor,
+):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_file = session_dir / "design.jsonl"
+    _write_claude_session(
+        session_file,
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    db_path = tmp_path / "decision-memory.db"
+
+    monkeypatch.chdir(tmp_path)
+    first = service.ingest_sessions(str(db_path), claude_dir="sessions", extractor=memory_extractor)
+    with session_file.open("a") as file:
+        file.write(
+            "\n"
+            + json.dumps(
+                {
+                    "type": "user",
+                    "message": {"role": "user", "content": "Now implement the plan."},
+                    "timestamp": "2026-04-09T07:28:14.000Z",
+                    "cwd": "/tmp/demo",
+                    "sessionId": "service-phase-session",
+                }
+            )
+        )
+    second = service.ingest_sessions(str(db_path), claude_dir=str(session_dir), extractor=memory_extractor)
+
+    assert first["claims"] == 1
+    assert second["claims"] == 0
+    with db.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM extraction_phases").fetchone()["n"] == 1
