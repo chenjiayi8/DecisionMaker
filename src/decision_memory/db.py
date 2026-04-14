@@ -271,7 +271,8 @@ def extraction_phase_exists_for_session(
         JOIN sources ON sources.source_id = extraction_phases.source_id
         WHERE sources.source_type = ?
           AND sources.session_id = ?
-          AND sources.session_file = ?
+          AND sources.project_path = ?
+          AND sources.project_name = ?
           AND extraction_phases.phase = ?
           AND extraction_phases.phase_start_index = ?
           AND extraction_phases.phase_end_index = ?
@@ -280,7 +281,8 @@ def extraction_phase_exists_for_session(
         (
             session.source_type,
             session.session_id,
-            session.session_file,
+            session.identity.project_path,
+            session.identity.project_name,
             phase.phase,
             phase.phase_start_index,
             phase.phase_end_index,
