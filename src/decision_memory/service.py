@@ -8,6 +8,7 @@ from . import db
 from .discovery import describe_session, discover_session_files
 from .extract.claims import extract_claims
 from .extract.llm import MemoryExtractor
+from .extract.phases import detect_design_phase, slice_transcript_to_phase
 from .ingest import parse_claude_session, parse_codex_session
 from .models import QueryOption, to_dict
 from .resolve import resolve_options
@@ -65,12 +66,19 @@ def ingest_sessions(
     with db.connect(db_path) as conn:
         for source_type, path in discover_session_files(claude_dir=claude_dir, codex_dir=codex_dir):
             transcript = _parse_session(source_type, path)
-            bundle = extract_claims(transcript, extractor=extractor)
-            counts = db.ingest_claim_bundle(conn, transcript.session, bundle)
+            totals["issues"].extend(transcript.issues)
+            phase = detect_design_phase(transcript)
+            if phase is None:
+                continue
+            source_id = db.source_id_for_session(transcript.session)
+            if db.extraction_phase_exists(conn, source_id, phase):
+                continue
+            phase_transcript = slice_transcript_to_phase(transcript, phase)
+            bundle = extract_claims(phase_transcript, extractor=extractor, phase_window=phase)
+            counts = db.ingest_claim_bundle(conn, transcript.session, bundle, phase_window=phase)
             totals["sources"] += counts["sources"]
             totals["claims"] += counts["claims"]
             totals["spans"] += counts["spans"]
-            totals["issues"].extend(transcript.issues)
     return totals
 
 

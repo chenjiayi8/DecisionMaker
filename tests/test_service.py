@@ -1,10 +1,28 @@
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
 
 from decision_memory import db, service
+
+
+def _write_claude_session(path, messages: list[tuple[str, str]]) -> None:
+    rows = []
+    for index, (role, text) in enumerate(messages):
+        rows.append(
+            json.dumps(
+                {
+                    "type": role,
+                    "message": {"role": role, "content": text},
+                    "timestamp": f"2026-04-09T07:28:{10 + index:02d}.000Z",
+                    "cwd": "/tmp/demo",
+                    "sessionId": "service-phase-session",
+                }
+            )
+        )
+    path.write_text("\n".join(rows))
 
 
 def test_current_branch_returns_none_when_git_branch_lookup_fails(monkeypatch):
@@ -33,3 +51,76 @@ def test_ingest_sessions_allows_data_ingest_on_main_branch(tmp_path, monkeypatch
     )
 
     assert result["sources"] == 2
+
+
+def test_ingest_sessions_skips_sessions_without_design_phase(tmp_path, memory_extractor):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "plain.jsonl",
+        [
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+        ],
+    )
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+        extractor=memory_extractor,
+    )
+
+    assert result["sources"] == 0
+    assert result["claims"] == 0
+    assert result["spans"] == 0
+
+
+def test_ingest_sessions_records_zero_claim_design_phase(tmp_path):
+    from decision_memory.extract.llm import ExtractedMemoryBatch
+
+    class EmptyExtractor:
+        def extract_window(self, window):
+            return ExtractedMemoryBatch(memories=[])
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    db_path = tmp_path / "decision-memory.db"
+
+    result = service.ingest_sessions(str(db_path), claude_dir=str(session_dir), extractor=EmptyExtractor())
+
+    assert result["sources"] == 1
+    assert result["claims"] == 0
+    with db.connect(db_path) as conn:
+        row = conn.execute("SELECT phase, claim_count FROM extraction_phases").fetchone()
+    assert dict(row) == {"phase": "design", "claim_count": 0}
+
+
+def test_ingest_sessions_skips_already_recorded_design_phase(tmp_path, memory_extractor):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    db_path = tmp_path / "decision-memory.db"
+
+    first = service.ingest_sessions(str(db_path), claude_dir=str(session_dir), extractor=memory_extractor)
+    second = service.ingest_sessions(str(db_path), claude_dir=str(session_dir), extractor=memory_extractor)
+
+    assert first["claims"] == 1
+    assert second["claims"] == 0
+    with db.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM extraction_phases").fetchone()["n"] == 1

@@ -16,12 +16,33 @@ from decision_memory.models import (
 
 from .artifacts import redact_sensitive_text
 from .llm import ExtractedMemory, MemoryExtractor, OpenAIExtractor
+from .phases import PhaseWindow
 from .windows import DialogueWindow, build_dialogue_windows
 
 MIN_CONFIDENCE = 0.75
 COMPACT_WINDOW_THRESHOLD = 10
 COMPACT_WINDOW_MAX_CHARS = 3000
 SKIPPED_MEMORY_TYPES = {"noise"}
+TRANSIENT_OPERATIONAL_PATTERNS = (
+    re.compile(r"\bworking tree is clean\b", re.IGNORECASE),
+    re.compile(r"\bnot yet a git repository\b", re.IGNORECASE),
+    re.compile(r"\btests? (?:passed|failed|passing|failing)\b", re.IGNORECASE),
+    re.compile(r"\bfile .+ updated successfully\b", re.IGNORECASE),
+    re.compile(r"\b(?:searched|checked|found) .+ no remaining references\b", re.IGNORECASE),
+    re.compile(
+        r"\bassistant (?:completed|saved|wrote|moved|copied|renamed|searched|checked|ran|created|updated)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:copied|moved|renamed|created|updated|saved|wrote) .+\b", re.IGNORECASE),
+)
+
+DURABLE_OVERRIDE_PATTERNS = (
+    re.compile(r"\buse .+ as the system of record\b", re.IGNORECASE),
+    re.compile(r"\bprefer .+\b", re.IGNORECASE),
+    re.compile(r"\bkeep .+ under .+\b", re.IGNORECASE),
+    re.compile(r"\ballow .+\b", re.IGNORECASE),
+    re.compile(r"\bGit-first project identity\b", re.IGNORECASE),
+)
 
 
 @dataclass(slots=True)
@@ -93,19 +114,40 @@ def _span_for_message(source_id: str, message: TranscriptMessage) -> EvidenceSpa
     )
 
 
-def _metadata_json(memory: SanitizedMemory, evidence_message_indices: list[int]) -> str:
-    return json.dumps(
-        {
-            "extractor": "openai_structured",
-            "proposal_summary": memory.proposal_summary,
-            "user_stance": memory.user_stance,
-            "refusal_reason": memory.refusal_reason,
-            "user_suggested_alternative": memory.user_suggested_alternative,
-            "evidence_message_indices": evidence_message_indices,
-            "noise_reason": memory.noise_reason,
-        },
-        sort_keys=True,
+def _metadata_json(
+    memory: SanitizedMemory,
+    evidence_message_indices: list[int],
+    phase_window: PhaseWindow | None,
+) -> str:
+    metadata = {
+        "extractor": "openai_structured",
+        "proposal_summary": memory.proposal_summary,
+        "user_stance": memory.user_stance,
+        "refusal_reason": memory.refusal_reason,
+        "user_suggested_alternative": memory.user_suggested_alternative,
+        "evidence_message_indices": evidence_message_indices,
+        "noise_reason": memory.noise_reason,
+    }
+    if phase_window is not None:
+        metadata["phase"] = phase_window.phase
+        metadata["phase_start_index"] = phase_window.phase_start_index
+        metadata["phase_end_index"] = phase_window.phase_end_index
+    return json.dumps(metadata, sort_keys=True)
+
+
+def _is_transient_operational_memory(memory: SanitizedMemory) -> bool:
+    text = " ".join(
+        part
+        for part in (
+            memory.statement,
+            memory.proposal_summary,
+            memory.noise_reason,
+        )
+        if part
     )
+    if any(pattern.search(memory.statement) for pattern in DURABLE_OVERRIDE_PATTERNS):
+        return False
+    return any(pattern.search(text) for pattern in TRANSIENT_OPERATIONAL_PATTERNS)
 
 
 def _claim_for_aggregate(
@@ -113,6 +155,7 @@ def _claim_for_aggregate(
     key: tuple[str, str],
     aggregate: ClaimAggregate,
     spans_by_id: dict[str, EvidenceSpan],
+    phase_window: PhaseWindow | None,
 ) -> ExtractedClaim:
     memory_type, normalized_statement = key
     sorted_span_ids = _sorted_span_ids(aggregate, spans_by_id)
@@ -130,7 +173,11 @@ def _claim_for_aggregate(
         confidence=aggregate.memory.confidence,
         created_at=evidence_spans[0].timestamp if evidence_spans else None,
         last_supported_at=evidence_spans[-1].timestamp if evidence_spans else None,
-        extractor_metadata_json=_metadata_json(aggregate.memory, evidence_message_indices),
+        extractor_metadata_json=_metadata_json(
+            aggregate.memory,
+            evidence_message_indices,
+            phase_window,
+        ),
     )
 
 
@@ -200,6 +247,7 @@ def extract_claims(
     *,
     extractor: MemoryExtractor | None = None,
     min_confidence: float = MIN_CONFIDENCE,
+    phase_window: PhaseWindow | None = None,
 ) -> ExtractedClaimBundle:
     active_extractor = extractor or OpenAIExtractor.from_env()
     file_hash = session_file_hash(transcript.session.session_file)
@@ -218,6 +266,8 @@ def extract_claims(
             if not _should_keep(memory, min_confidence):
                 continue
             sanitized_memory = _sanitize_memory(memory)
+            if _is_transient_operational_memory(sanitized_memory):
+                continue
             normalized_statement = normalize_statement(sanitized_memory.statement)
             if not normalized_statement:
                 continue
@@ -245,7 +295,7 @@ def extract_claims(
         span_ids = _sorted_span_ids(aggregate, spans_by_id)
         if not span_ids:
             raise ValidationError("extracted memory requires at least one evidence span")
-        claim = _claim_for_aggregate(transcript, key, aggregate, spans_by_id)
+        claim = _claim_for_aggregate(transcript, key, aggregate, spans_by_id, phase_window)
         claims.append(claim)
         claim_evidence[claim.claim_id] = span_ids
         used_span_ids.update(span_ids)

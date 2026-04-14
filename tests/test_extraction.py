@@ -7,6 +7,7 @@ import pytest
 from decision_memory.db import ValidationError
 from decision_memory.extract.claims import extract_claims, normalize_statement
 from decision_memory.extract.llm import ExtractedMemory, ExtractedMemoryBatch
+from decision_memory.extract.phases import PhaseWindow
 from decision_memory.ingest import parse_claude_session
 
 
@@ -145,6 +146,87 @@ def test_extract_claims_filters_noise_and_low_confidence(tmp_path):
     assert bundle.claims == []
     assert bundle.spans == []
     assert bundle.claim_evidence == {}
+
+
+def test_extract_claims_drops_transient_operational_status_claims(tmp_path):
+    fixture = tmp_path / "status.jsonl"
+    _write_claude_fixture(
+        fixture,
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "Yes, SQLite sounds right."),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="decision",
+                statement="The working tree is clean.",
+                user_stance="accepted",
+                evidence_message_indices=[3],
+                confidence=0.99,
+            ),
+            ExtractedMemory(
+                memory_type="decision",
+                statement="Assistant completed and saved the plan.",
+                user_stance="accepted",
+                evidence_message_indices=[3],
+                confidence=0.99,
+            ),
+        ]
+    )
+
+    bundle = extract_claims(parse_claude_session(fixture), extractor=FakeExtractor(batch))
+
+    assert bundle.claims == []
+    assert bundle.spans == []
+    assert bundle.claim_evidence == {}
+
+
+def test_extract_claims_keeps_durable_design_claims_with_phase_metadata(tmp_path):
+    fixture = tmp_path / "durable.jsonl"
+    _write_claude_fixture(
+        fixture,
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "Yes, SQLite sounds right."),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    phase = PhaseWindow("design", 0, 3, [0, 1, 2, 3])
+    batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="decision",
+                statement="Use SQLite as the system of record.",
+                user_stance="accepted",
+                evidence_message_indices=[1, 2],
+                confidence=0.95,
+            ),
+            ExtractedMemory(
+                memory_type="preference",
+                statement="Prefer precision over recall for personal memory extraction.",
+                user_stance="accepted",
+                evidence_message_indices=[0, 2],
+                confidence=0.91,
+            ),
+        ]
+    )
+
+    bundle = extract_claims(
+        parse_claude_session(fixture),
+        extractor=FakeExtractor(batch),
+        phase_window=phase,
+    )
+
+    assert [claim.claim_type for claim in bundle.claims] == ["decision", "preference"]
+    metadata = [json.loads(claim.extractor_metadata_json) for claim in bundle.claims]
+    assert all(item["phase"] == "design" for item in metadata)
+    assert all(item["phase_start_index"] == 0 for item in metadata)
+    assert all(item["phase_end_index"] == 3 for item in metadata)
 
 
 def test_extract_claims_fails_when_evidence_index_is_unknown(tmp_path):
