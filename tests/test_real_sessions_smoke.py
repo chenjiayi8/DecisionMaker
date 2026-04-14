@@ -60,3 +60,24 @@ def test_real_session_window_builder_filters_command_and_instruction_noise():
     assert "scanning 650 session files" not in window_text
     assert "scanning 656 session files" not in window_text
     assert "subagent_notification" not in window_text
+
+
+def test_real_sessions_detect_design_phase_before_artifact_filtering():
+    from decision_memory.extract.phases import detect_design_phase, slice_transcript_to_phase
+
+    codex_phase = detect_design_phase(parse_codex_session(CODEX_REAL))
+    claude_phase = detect_design_phase(parse_claude_session(CLAUDE_REAL))
+
+    assert codex_phase is not None
+    assert claude_phase is not None
+    assert codex_phase.phase == "design"
+    assert claude_phase.phase == "design"
+
+    codex_text = "\n".join(
+        message.text
+        for message in slice_transcript_to_phase(
+            parse_codex_session(CODEX_REAL), codex_phase
+        ).messages
+    ).lower()
+    assert "brainstorm" in codex_text
+    assert "writing-plans" in codex_text or "implementation plan" in codex_text
