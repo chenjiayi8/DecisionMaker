@@ -88,6 +88,51 @@ def test_cli_ingest_loads_project_dotenv(db_path, tmp_path, monkeypatch, capsys)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("DECISION_MEMORY_OPENAI_MODEL", raising=False)
     project_dir = tmp_path / "project"
+    nested_dir = project_dir / "nested" / "work"
+    nested_dir.mkdir(parents=True)
+    (project_dir / ".env").write_text(
+        'OPENAI_API_KEY="dotenv-key" # local dev key\n'
+        "DECISION_MEMORY_OPENAI_MODEL='dotenv-model' # local model\n"
+    )
+    monkeypatch.chdir(nested_dir)
+    fixtures_dir = Path(__file__).parent / "fixtures"
+    created_clients = []
+    seen_models = []
+
+    def _fake_openai(**kwargs):
+        created_clients.append(kwargs)
+        return _FakeClient(seen_models)
+
+    monkeypatch.setattr(llm, "OpenAI", _fake_openai)
+
+    assert (
+        main(
+            [
+                "ingest",
+                "--db",
+                str(db_path),
+                "--claude-dir",
+                str(fixtures_dir),
+                "--codex-dir",
+                str(fixtures_dir),
+            ]
+        )
+        == 0
+    )
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["sources"] == 2
+    assert created_clients == [{"api_key": "dotenv-key"}, {"api_key": "dotenv-key"}]
+    assert seen_models
+    assert set(seen_models) == {"dotenv-model"}
+
+
+def test_cli_ingest_preserves_exported_environment_over_dotenv(
+    db_path, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("OPENAI_API_KEY", "exported-key")
+    monkeypatch.delenv("DECISION_MEMORY_OPENAI_MODEL", raising=False)
+    project_dir = tmp_path / "project"
     project_dir.mkdir()
     (project_dir / ".env").write_text(
         "OPENAI_API_KEY=dotenv-key\nDECISION_MEMORY_OPENAI_MODEL=dotenv-model\n"
@@ -120,6 +165,6 @@ def test_cli_ingest_loads_project_dotenv(db_path, tmp_path, monkeypatch, capsys)
 
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert payload["sources"] == 2
-    assert created_clients == [{"api_key": "dotenv-key"}, {"api_key": "dotenv-key"}]
+    assert created_clients == [{"api_key": "exported-key"}, {"api_key": "exported-key"}]
     assert seen_models
     assert set(seen_models) == {"dotenv-model"}
