@@ -20,7 +20,7 @@ class StaticMemoryExtractor:
                     user_stance="accepted",
                     refusal_reason=None,
                     user_suggested_alternative=None,
-                    evidence_message_indices=[1, 2],
+                    evidence_message_indices=[2, 3],
                     confidence=0.9,
                     noise_reason=None,
                 )

@@ -185,6 +185,36 @@ def test_extract_claims_drops_transient_operational_status_claims(tmp_path):
     assert bundle.claim_evidence == {}
 
 
+def test_extract_claims_keeps_durable_override_from_proposal_summary(tmp_path):
+    fixture = tmp_path / "durable-proposal.jsonl"
+    _write_claude_fixture(
+        fixture,
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should prefer precision over recall for personal memory extraction."),
+            ("user", "Yes, precision matters more here."),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    batch = ExtractedMemoryBatch(
+        memories=[
+            ExtractedMemory(
+                memory_type="preference",
+                statement="Assistant updated the memory extraction preference.",
+                proposal_summary="Prefer precision over recall for personal memory extraction.",
+                user_stance="accepted",
+                evidence_message_indices=[1, 2],
+                confidence=0.95,
+            )
+        ]
+    )
+
+    bundle = extract_claims(parse_claude_session(fixture), extractor=FakeExtractor(batch))
+
+    assert len(bundle.claims) == 1
+    assert bundle.claims[0].claim_type == "preference"
+
+
 def test_extract_claims_keeps_durable_design_claims_with_phase_metadata(tmp_path):
     fixture = tmp_path / "durable.jsonl"
     _write_claude_fixture(
