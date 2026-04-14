@@ -32,8 +32,10 @@ def _parse_dotenv_value(raw_value: str) -> str:
     if not value:
         return ""
     quote = value[0]
-    if quote in {"'", '"'} and value.endswith(quote):
-        return value[1:-1]
+    if quote in {"'", '"'}:
+        closing_quote = value.find(quote, 1)
+        if closing_quote != -1:
+            return value[1:closing_quote]
     return value.split(" #", 1)[0].rstrip()
 
 
