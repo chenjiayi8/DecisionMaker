@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from pathlib import Path
 
 from . import db
 from .service import (
@@ -13,6 +15,47 @@ from .service import (
     parse_options_json,
     search_claims,
 )
+
+
+def _find_dotenv(start: Path | None = None) -> Path | None:
+    current = (start or Path.cwd()).resolve()
+    search_dirs = (current, *current.parents)
+    for directory in search_dirs:
+        candidate = directory / ".env"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _parse_dotenv_value(raw_value: str) -> str:
+    value = raw_value.strip()
+    if not value:
+        return ""
+    quote = value[0]
+    if quote in {"'", '"'} and value.endswith(quote):
+        return value[1:-1]
+    return value.split(" #", 1)[0].rstrip()
+
+
+def _load_project_dotenv() -> None:
+    dotenv_path = _find_dotenv()
+    if dotenv_path is None:
+        return
+    try:
+        lines = dotenv_path.read_text().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[len("export ") :].lstrip()
+        key, separator, raw_value = stripped.partition("=")
+        key = key.strip()
+        if not separator or not key or key in os.environ:
+            continue
+        os.environ[key] = _parse_dotenv_value(raw_value)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -64,6 +107,7 @@ def run_command(args: argparse.Namespace) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _load_project_dotenv()
     parser = _parser()
     args = parser.parse_args(argv)
     try:
