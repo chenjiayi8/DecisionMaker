@@ -9,7 +9,13 @@ from decision_memory.extract.artifacts import is_operational_artifact
 from decision_memory.extract.llm import ExtractedMemory, ExtractedMemoryBatch, OpenAIExtractor
 from decision_memory.extract.phases import detect_design_phase, slice_transcript_to_phase
 from decision_memory.extract.windows import DialogueWindow, build_dialogue_windows
-from decision_memory.models import ProjectIdentity, SessionRecord, Transcript, TranscriptMessage
+from decision_memory.models import (
+    ProjectIdentity,
+    SessionRecord,
+    Transcript,
+    TranscriptMessage,
+    stable_id,
+)
 
 
 def test_artifact_prefilter_removes_tool_and_log_noise():
@@ -408,6 +414,7 @@ def test_detect_design_phase_from_brainstorming_to_writing_plans():
     assert phase.phase_start_index == 0
     assert phase.phase_end_index == 3
     assert phase.message_indices == [0, 1, 2, 3]
+    assert phase.phase_window_id("source") == stable_id("source", "design", 0, 3)
 
 
 def test_detect_design_phase_reads_markers_inside_skill_metadata_before_artifact_filtering():
@@ -455,6 +462,7 @@ def test_slice_transcript_to_design_phase_preserves_original_message_indices():
             ("assistant", "after"),
         ]
     )
+    transcript.issues.append("incomplete timestamp")
     phase = detect_design_phase(transcript)
 
     assert phase is not None
@@ -462,4 +470,4 @@ def test_slice_transcript_to_design_phase_preserves_original_message_indices():
 
     assert [message.message_index for message in sliced.messages] == [1, 2, 3]
     assert sliced.session is transcript.session
-
+    assert sliced.issues == transcript.issues
