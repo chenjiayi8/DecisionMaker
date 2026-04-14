@@ -70,8 +70,7 @@ def ingest_sessions(
             phase = detect_design_phase(transcript)
             if phase is None:
                 continue
-            source_id = db.source_id_for_session(transcript.session)
-            if db.extraction_phase_exists(conn, source_id, phase):
+            if db.extraction_phase_exists_for_session(conn, transcript.session, phase):
                 continue
             phase_transcript = slice_transcript_to_phase(transcript, phase)
             bundle = extract_claims(phase_transcript, extractor=extractor, phase_window=phase)

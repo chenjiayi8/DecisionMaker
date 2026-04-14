@@ -33,7 +33,13 @@ TRANSIENT_OPERATIONAL_PATTERNS = (
         r"\bassistant (?:completed|saved|wrote|moved|copied|renamed|searched|checked|ran|created|updated)\b",
         re.IGNORECASE,
     ),
-    re.compile(r"\b(?:copied|moved|renamed|created|updated|saved|wrote) .+\b", re.IGNORECASE),
+    re.compile(
+        r"^\s*(?:copied|moved|renamed|created|updated|saved|wrote) "
+        r"(?:the )?(?:file|files|test|tests|fixture|fixtures|plan|spec|implementation|branch|"
+        r"commit|changes?|patch|docs?|database|schema|migration|helper|module|class|function|"
+        r"script|config|configuration)\b",
+        re.IGNORECASE,
+    ),
 )
 
 DURABLE_OVERRIDE_PATTERNS = (
@@ -135,19 +141,29 @@ def _metadata_json(
     return json.dumps(metadata, sort_keys=True)
 
 
-def _is_transient_operational_memory(memory: SanitizedMemory) -> bool:
-    text = " ".join(
-        part
+def _classifier_text(memory: SanitizedMemory) -> str:
+    return "\n".join(
+        part.strip()
         for part in (
             memory.statement,
             memory.proposal_summary,
+            memory.refusal_reason,
+            memory.user_suggested_alternative,
             memory.noise_reason,
         )
-        if part
+        if part and part.strip()
     )
-    if any(pattern.search(memory.statement) for pattern in DURABLE_OVERRIDE_PATTERNS):
+
+
+def _matches_any(text: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
+    return any(pattern.search(text) for pattern in patterns)
+
+
+def _is_transient_operational_memory(memory: SanitizedMemory) -> bool:
+    text = _classifier_text(memory)
+    if _matches_any(text, DURABLE_OVERRIDE_PATTERNS):
         return False
-    return any(pattern.search(text) for pattern in TRANSIENT_OPERATIONAL_PATTERNS)
+    return _matches_any(text, TRANSIENT_OPERATIONAL_PATTERNS)
 
 
 def _claim_for_aggregate(

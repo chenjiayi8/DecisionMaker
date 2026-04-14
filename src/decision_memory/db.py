@@ -259,6 +259,36 @@ def extraction_phase_exists(conn: sqlite3.Connection, source_id: str, phase: Pha
     return row is not None
 
 
+def extraction_phase_exists_for_session(
+    conn: sqlite3.Connection,
+    session: SessionRecord,
+    phase: PhaseWindowLike,
+) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1
+        FROM extraction_phases
+        JOIN sources ON sources.source_id = extraction_phases.source_id
+        WHERE sources.source_type = ?
+          AND sources.session_id = ?
+          AND sources.session_file = ?
+          AND extraction_phases.phase = ?
+          AND extraction_phases.phase_start_index = ?
+          AND extraction_phases.phase_end_index = ?
+        LIMIT 1
+        """,
+        (
+            session.source_type,
+            session.session_id,
+            session.session_file,
+            phase.phase,
+            phase.phase_start_index,
+            phase.phase_end_index,
+        ),
+    ).fetchone()
+    return row is not None
+
+
 def record_extraction_phase(
     conn: sqlite3.Connection,
     source_id: str,
