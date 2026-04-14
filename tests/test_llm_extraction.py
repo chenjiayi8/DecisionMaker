@@ -417,6 +417,56 @@ def test_detect_design_phase_from_brainstorming_to_writing_plans():
     assert phase.phase_window_id("source") == stable_id("source", "design", 0, 3)
 
 
+def test_detect_design_phase_ignores_later_implementation_plan_status():
+    transcript = _transcript(
+        [
+            ("user", "$brainstorming design a decision memory system"),
+            ("assistant", "Use SQLite as the system of record."),
+            ("assistant", "Spec written and ready for review."),
+            ("assistant", "I followed the implementation plan and tests passed."),
+            ("assistant", "The working tree is clean."),
+        ]
+    )
+
+    phase = detect_design_phase(transcript)
+
+    assert phase is not None
+    assert phase.phase_end_index == 2
+    assert phase.message_indices == [0, 1, 2]
+
+
+def test_detect_design_phase_ignores_negated_spec_written_marker():
+    transcript = _transcript(
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "No spec written yet; still comparing options."),
+        ]
+    )
+
+    assert detect_design_phase(transcript) is None
+
+
+def test_detect_design_phase_requires_explicit_writing_plans_transition():
+    generic = _transcript(
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "The writing-plans skill is available for later."),
+        ]
+    )
+    transition = _transcript(
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "Use SQLite as the system of record."),
+            ("assistant", "Using `writing-plans` next to create the implementation plan."),
+        ]
+    )
+
+    assert detect_design_phase(generic) is None
+    phase = detect_design_phase(transition)
+    assert phase is not None
+    assert phase.phase_end_index == 2
+
+
 def test_detect_design_phase_reads_markers_inside_skill_metadata_before_artifact_filtering():
     transcript = _transcript(
         [
