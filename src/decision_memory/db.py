@@ -4,12 +4,9 @@ import hashlib
 import json
 import sqlite3
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable
+from typing import Iterable, Protocol
 
 from .models import EvidenceSpan, ExtractedClaim, ExtractedClaimBundle, SessionRecord
-
-if TYPE_CHECKING:
-    from .extract.phases import PhaseWindow
 
 CURRENT_SCHEMA_VERSION = 3
 SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
@@ -36,6 +33,14 @@ class MissingEvidenceError(ValueError):
 
 class RollbackUnsupportedError(ValueError):
     code = "rollback_unsupported"
+
+
+class PhaseWindowLike(Protocol):
+    phase: str
+    phase_start_index: int
+    phase_end_index: int
+
+    def phase_window_id(self, source_id: str) -> str: ...
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
@@ -140,8 +145,7 @@ def _migrate_to_v3(conn: sqlite3.Connection) -> None:
             phase_end_index INTEGER NOT NULL,
             extracted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             claim_count INTEGER NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES sources(source_id),
-            UNIQUE(source_id, phase, phase_start_index, phase_end_index)
+            FOREIGN KEY(source_id) REFERENCES sources(source_id)
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_extraction_phases_unique
         ON extraction_phases(source_id, phase, phase_start_index, phase_end_index);
@@ -234,15 +238,17 @@ def build_source_id(source_type: str, session_id: str, file_hash: str) -> str:
     return hashlib.sha1(f"{source_type}:{session_id}:{file_hash}".encode("utf-8")).hexdigest()
 
 
-def source_id_for_session(session: SessionRecord) -> str:
+def source_id_for_session(session: SessionRecord, file_hash: str | None = None) -> str:
+    if file_hash is None:
+        file_hash = session_file_hash(session.session_file)
     return build_source_id(
         session.source_type,
         session.session_id,
-        session_file_hash(session.session_file),
+        file_hash,
     )
 
 
-def extraction_phase_exists(conn: sqlite3.Connection, source_id: str, phase: PhaseWindow) -> bool:
+def extraction_phase_exists(conn: sqlite3.Connection, source_id: str, phase: PhaseWindowLike) -> bool:
     row = conn.execute(
         """
         SELECT 1 FROM extraction_phases
@@ -256,7 +262,7 @@ def extraction_phase_exists(conn: sqlite3.Connection, source_id: str, phase: Pha
 def record_extraction_phase(
     conn: sqlite3.Connection,
     source_id: str,
-    phase: PhaseWindow,
+    phase: PhaseWindowLike,
     claim_count: int,
 ) -> str:
     phase_window_id = phase.phase_window_id(source_id)
@@ -280,7 +286,7 @@ def record_extraction_phase(
 
 def upsert_source(conn: sqlite3.Connection, session: SessionRecord) -> str:
     file_hash = session_file_hash(session.session_file)
-    source_id = source_id_for_session(session)
+    source_id = source_id_for_session(session, file_hash)
     raw_metadata = {
         "cwd": session.cwd,
         "project_name": session.identity.project_name,
@@ -439,7 +445,7 @@ def ingest_claim_bundle(
     conn: sqlite3.Connection,
     session: SessionRecord,
     bundle: ExtractedClaimBundle,
-    phase_window: PhaseWindow | None = None,
+    phase_window: PhaseWindowLike | None = None,
 ) -> dict[str, int]:
     claim_ids = {claim.claim_id for claim in bundle.claims}
     span_ids = {span.span_id for span in bundle.spans}

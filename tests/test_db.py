@@ -211,6 +211,26 @@ def test_record_extraction_phase_is_idempotent_including_zero_claims(db_path):
     assert rows[0]["claim_count"] == 0
 
 
+def test_ingest_claim_bundle_records_phase_window_with_zero_claims(db_path):
+    db.initialize_database(db_path)
+    transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
+    phase = PhaseWindow("design", 0, 3, [0, 1, 2, 3])
+    with db.connect(db_path) as conn:
+        counts = db.ingest_claim_bundle(
+            conn,
+            transcript.session,
+            ExtractedClaimBundle([], [], {}),
+            phase_window=phase,
+        )
+        rows = conn.execute("SELECT * FROM extraction_phases").fetchall()
+
+    assert counts == {"sources": 1, "claims": 0, "spans": 0}
+    assert len(rows) == 1
+    assert rows[0]["phase_window_id"] == phase.phase_window_id(rows[0]["source_id"])
+    assert rows[0]["phase"] == "design"
+    assert rows[0]["claim_count"] == 0
+
+
 def test_extraction_phase_lookup_detects_existing_window(db_path):
     db.initialize_database(db_path)
     transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
