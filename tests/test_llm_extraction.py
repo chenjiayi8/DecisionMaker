@@ -7,6 +7,7 @@ from decision_memory.db import ValidationError
 from decision_memory.extract import llm
 from decision_memory.extract.artifacts import is_operational_artifact
 from decision_memory.extract.llm import ExtractedMemory, ExtractedMemoryBatch, OpenAIExtractor
+from decision_memory.extract.phases import detect_design_phase, slice_transcript_to_phase
 from decision_memory.extract.windows import DialogueWindow, build_dialogue_windows
 from decision_memory.models import ProjectIdentity, SessionRecord, Transcript, TranscriptMessage
 
@@ -387,3 +388,78 @@ def test_openai_extractor_redacts_sensitive_prompt_input():
     assert "frank@example.com" not in prompt
     assert "api_key=[REDACTED]" in prompt
     assert "[REDACTED_EMAIL]" in prompt
+
+
+def test_detect_design_phase_from_brainstorming_to_writing_plans():
+    transcript = _transcript(
+        [
+            ("user", "$brainstorming design a decision memory system"),
+            ("assistant", "Use SQLite as the system of record."),
+            ("user", "yes, SQLite sounds right."),
+            ("assistant", "Using `writing-plans` next to create the implementation plan."),
+            ("assistant", "I ran tests and the working tree is clean."),
+        ]
+    )
+
+    phase = detect_design_phase(transcript)
+
+    assert phase is not None
+    assert phase.phase == "design"
+    assert phase.phase_start_index == 0
+    assert phase.phase_end_index == 3
+    assert phase.message_indices == [0, 1, 2, 3]
+
+
+def test_detect_design_phase_reads_markers_inside_skill_metadata_before_artifact_filtering():
+    transcript = _transcript(
+        [
+            ("user", "<skill>\n<name>brainstorming</name>\n</skill>"),
+            ("assistant", "We should prefer precision over recall."),
+            ("user", "Spec written and ready for review."),
+            ("assistant", "Implementation status: tests passed."),
+        ]
+    )
+
+    phase = detect_design_phase(transcript)
+
+    assert phase is not None
+    assert phase.phase_start_index == 0
+    assert phase.phase_end_index == 2
+
+
+def test_detect_design_phase_requires_start_and_end_markers():
+    no_start = _transcript(
+        [
+            ("assistant", "Use SQLite as the system of record."),
+            ("user", "Spec written."),
+        ]
+    )
+    no_end = _transcript(
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "Use SQLite as the system of record."),
+        ]
+    )
+
+    assert detect_design_phase(no_start) is None
+    assert detect_design_phase(no_end) is None
+
+
+def test_slice_transcript_to_design_phase_preserves_original_message_indices():
+    transcript = _transcript(
+        [
+            ("user", "before"),
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "Use SQLite as the system of record."),
+            ("assistant", "Spec written."),
+            ("assistant", "after"),
+        ]
+    )
+    phase = detect_design_phase(transcript)
+
+    assert phase is not None
+    sliced = slice_transcript_to_phase(transcript, phase)
+
+    assert [message.message_index for message in sliced.messages] == [1, 2, 3]
+    assert sliced.session is transcript.session
+
