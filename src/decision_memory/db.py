@@ -4,11 +4,14 @@ import hashlib
 import json
 import sqlite3
 from pathlib import Path
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
 from .models import EvidenceSpan, ExtractedClaim, ExtractedClaimBundle, SessionRecord
 
-CURRENT_SCHEMA_VERSION = 2
+if TYPE_CHECKING:
+    from .extract.phases import PhaseWindow
+
+CURRENT_SCHEMA_VERSION = 3
 SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
 ALLOWED_STATUSES = {"active", "superseded", "contradicted", "retracted"}
 ALLOWED_TRANSITIONS = {
@@ -126,6 +129,26 @@ def _migrate_to_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_to_v3(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS extraction_phases (
+            phase_window_id TEXT PRIMARY KEY,
+            source_id TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            phase_start_index INTEGER NOT NULL,
+            phase_end_index INTEGER NOT NULL,
+            extracted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            claim_count INTEGER NOT NULL,
+            FOREIGN KEY(source_id) REFERENCES sources(source_id),
+            UNIQUE(source_id, phase, phase_start_index, phase_end_index)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_extraction_phases_unique
+        ON extraction_phases(source_id, phase, phase_start_index, phase_end_index);
+        """
+    )
+
+
 def _get_schema_version(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
     if not row:
@@ -155,6 +178,10 @@ def init_db(db_path: str | Path) -> int:
             _migrate_to_v2(conn)
             _set_schema_version(conn, 2)
             version = 2
+        if version < 3:
+            _migrate_to_v3(conn)
+            _set_schema_version(conn, 3)
+            version = 3
         conn.commit()
         return version
 
@@ -184,6 +211,10 @@ def upgrade_database(conn: sqlite3.Connection, target_version: int | None = None
         _migrate_to_v2(conn)
         _set_schema_version(conn, 2)
         current = 2
+    if current < 3:
+        _migrate_to_v3(conn)
+        _set_schema_version(conn, 3)
+        current = 3
     conn.commit()
     return current
 
@@ -203,9 +234,53 @@ def build_source_id(source_type: str, session_id: str, file_hash: str) -> str:
     return hashlib.sha1(f"{source_type}:{session_id}:{file_hash}".encode("utf-8")).hexdigest()
 
 
+def source_id_for_session(session: SessionRecord) -> str:
+    return build_source_id(
+        session.source_type,
+        session.session_id,
+        session_file_hash(session.session_file),
+    )
+
+
+def extraction_phase_exists(conn: sqlite3.Connection, source_id: str, phase: PhaseWindow) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1 FROM extraction_phases
+        WHERE source_id = ? AND phase = ? AND phase_start_index = ? AND phase_end_index = ?
+        """,
+        (source_id, phase.phase, phase.phase_start_index, phase.phase_end_index),
+    ).fetchone()
+    return row is not None
+
+
+def record_extraction_phase(
+    conn: sqlite3.Connection,
+    source_id: str,
+    phase: PhaseWindow,
+    claim_count: int,
+) -> str:
+    phase_window_id = phase.phase_window_id(source_id)
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO extraction_phases(
+            phase_window_id, source_id, phase, phase_start_index, phase_end_index, claim_count
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            phase_window_id,
+            source_id,
+            phase.phase,
+            phase.phase_start_index,
+            phase.phase_end_index,
+            claim_count,
+        ),
+    )
+    return phase_window_id
+
+
 def upsert_source(conn: sqlite3.Connection, session: SessionRecord) -> str:
     file_hash = session_file_hash(session.session_file)
-    source_id = build_source_id(session.source_type, session.session_id, file_hash)
+    source_id = source_id_for_session(session)
     raw_metadata = {
         "cwd": session.cwd,
         "project_name": session.identity.project_name,
@@ -360,7 +435,12 @@ def table_counts(conn: sqlite3.Connection) -> dict[str, int]:
     }
 
 
-def ingest_claim_bundle(conn: sqlite3.Connection, session: SessionRecord, bundle: ExtractedClaimBundle) -> dict[str, int]:
+def ingest_claim_bundle(
+    conn: sqlite3.Connection,
+    session: SessionRecord,
+    bundle: ExtractedClaimBundle,
+    phase_window: PhaseWindow | None = None,
+) -> dict[str, int]:
     claim_ids = {claim.claim_id for claim in bundle.claims}
     span_ids = {span.span_id for span in bundle.spans}
     for evidence_span_ids in bundle.claim_evidence.values():
@@ -378,6 +458,8 @@ def ingest_claim_bundle(conn: sqlite3.Connection, session: SessionRecord, bundle
         upsert_claim(conn, claim, source_id)
         for span_id in bundle.claim_evidence.get(claim.claim_id, []):
             link_claim_evidence(conn, claim.claim_id, span_id)
+    if phase_window is not None:
+        record_extraction_phase(conn, source_id, phase_window, claim_count=len(bundle.claims))
     conn.commit()
     return {"sources": 1, "claims": len(bundle.claims), "spans": len(bundle.spans)}
 

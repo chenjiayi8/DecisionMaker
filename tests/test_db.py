@@ -6,6 +6,7 @@ import pytest
 
 from decision_memory import db
 from decision_memory.extract.claims import extract_claims
+from decision_memory.extract.phases import PhaseWindow
 from decision_memory.ingest import parse_claude_session
 from decision_memory.models import EvidenceSpan, ExtractedClaim, ExtractedClaimBundle
 
@@ -163,6 +164,7 @@ def test_forward_only_upgrade_preserves_row_counts_and_search(db_path):
     with db.connect(db_path) as conn:
         assert db.detect_schema_version(conn) == 0
         db.upgrade_database(conn)
+        assert db.detect_schema_version(conn) == db.SCHEMA_VERSION == 3
         counts = db.table_counts(conn)
         results = db.search_claims(conn, "sqlite")
     assert counts == {"sources": 1, "claims": 1, "evidence_spans": 1, "claim_evidence": 1}
@@ -174,3 +176,47 @@ def test_rollback_is_unsupported(db_path):
     with db.connect(db_path) as conn:
         with pytest.raises(db.RollbackUnsupportedError):
             db.upgrade_database(conn, 0)
+
+
+def test_schema_v3_creates_extraction_phases_table(db_path):
+    assert db.initialize_database(db_path) == 3
+    with db.connect(db_path) as conn:
+        table = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='extraction_phases'"
+        ).fetchone()
+        indexes = {
+            row["name"]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+
+    assert table is not None
+    assert "idx_extraction_phases_unique" in indexes
+
+
+def test_record_extraction_phase_is_idempotent_including_zero_claims(db_path):
+    db.initialize_database(db_path)
+    transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
+    phase = PhaseWindow("design", 0, 3, [0, 1, 2, 3])
+    with db.connect(db_path) as conn:
+        source_id = db.upsert_source(conn, transcript.session)
+        first = db.record_extraction_phase(conn, source_id, phase, claim_count=0)
+        second = db.record_extraction_phase(conn, source_id, phase, claim_count=0)
+        rows = conn.execute("SELECT * FROM extraction_phases").fetchall()
+
+    assert first == second == phase.phase_window_id(source_id)
+    assert len(rows) == 1
+    assert rows[0]["phase"] == "design"
+    assert rows[0]["phase_start_index"] == 0
+    assert rows[0]["phase_end_index"] == 3
+    assert rows[0]["claim_count"] == 0
+
+
+def test_extraction_phase_lookup_detects_existing_window(db_path):
+    db.initialize_database(db_path)
+    transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
+    phase = PhaseWindow("design", 0, 3, [0, 1, 2, 3])
+    with db.connect(db_path) as conn:
+        source_id = db.upsert_source(conn, transcript.session)
+        assert not db.extraction_phase_exists(conn, source_id, phase)
+        db.record_extraction_phase(conn, source_id, phase, claim_count=1)
+        assert db.extraction_phase_exists(conn, source_id, phase)
