@@ -3,7 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from decision_memory.discovery import iter_jsonl
-from decision_memory.ingest.base import append_issue, build_transcript, coerce_text
+from decision_memory.ingest.base import (
+    append_issue,
+    build_transcript,
+    coerce_text,
+    is_expected_non_text_content,
+)
 from decision_memory.models import Transcript, TranscriptMessage
 
 SUPPORTED_ROLES = {"user", "assistant"}
@@ -25,8 +30,11 @@ def parse_codex_session(path: Path | str) -> Transcript:
         role = payload.get("role")
         if role not in SUPPORTED_ROLES:
             continue
-        text = coerce_text(payload.get("content"))
+        content = payload.get("content")
+        text = coerce_text(content)
         if not text:
+            if not is_expected_non_text_content(content):
+                append_issue(transcript, path, line_number, "skipped empty response_item content")
             continue
         transcript.messages.append(
             TranscriptMessage(
