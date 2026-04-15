@@ -27,7 +27,6 @@ def parse_codex_session(path: Path | str) -> Transcript:
             continue
         text = coerce_text(payload.get("content"))
         if not text:
-            append_issue(transcript, path, line_number, "skipped empty response_item content")
             continue
         transcript.messages.append(
             TranscriptMessage(

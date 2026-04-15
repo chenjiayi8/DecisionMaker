@@ -27,7 +27,6 @@ def parse_claude_session(path: Path | str) -> Transcript:
         message = row.get("message") or {}
         text = coerce_text(message.get("content"))
         if not text:
-            append_issue(transcript, path, line_number, "skipped empty message content")
             continue
         transcript.messages.append(
             TranscriptMessage(

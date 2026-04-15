@@ -40,3 +40,34 @@ def test_malformed_rows_and_unknown_events_are_recorded_without_aborting(tmp_pat
     assert len(transcript.messages) == 2
     assert any("ignored unknown row type" in issue for issue in transcript.issues)
     assert any("Expecting property name enclosed in double quotes" in issue for issue in transcript.issues)
+
+
+def test_empty_tool_only_messages_are_silently_skipped(tmp_path: Path):
+    claude_path = tmp_path / "claude_tool_only.jsonl"
+    claude_path.write_text("\n".join([
+        '{"type":"user","message":{"role":"user","content":"$brainstorming pick storage."},"timestamp":"2026-04-09T07:28:00.000Z","cwd":"/tmp/demo","sessionId":"s1"}',
+        '{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"private reasoning"}]},"timestamp":"2026-04-09T07:28:01.000Z","cwd":"/tmp/demo","sessionId":"s1"}',
+        '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"README.md"}}]},"timestamp":"2026-04-09T07:28:02.000Z","cwd":"/tmp/demo","sessionId":"s1"}',
+        '{"type":"assistant","message":{"role":"assistant","content":"Spec written."},"timestamp":"2026-04-09T07:28:03.000Z","cwd":"/tmp/demo","sessionId":"s1"}',
+    ]))
+    codex_path = tmp_path / "codex_tool_only.jsonl"
+    codex_path.write_text("\n".join([
+        '{"timestamp":"2026-04-10T09:27:00.000Z","type":"session_meta","payload":{"id":"c1","cwd":"/tmp/demo"}}',
+        '{"timestamp":"2026-04-10T09:27:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"$brainstorming pick storage."}]}}',
+        '{"timestamp":"2026-04-10T09:27:02.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"function_call","name":"read_file"}]}}',
+        '{"timestamp":"2026-04-10T09:27:03.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Spec written."}]}}',
+    ]))
+
+    claude = parse_claude_session(claude_path)
+    codex = parse_codex_session(codex_path)
+
+    assert [message.text for message in claude.messages] == [
+        "$brainstorming pick storage.",
+        "Spec written.",
+    ]
+    assert [message.text for message in codex.messages] == [
+        "$brainstorming pick storage.",
+        "Spec written.",
+    ]
+    assert claude.issues == []
+    assert codex.issues == []
