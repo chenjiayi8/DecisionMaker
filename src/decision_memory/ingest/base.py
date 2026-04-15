@@ -9,6 +9,31 @@ from decision_memory.models import Transcript
 TEXT_PART_TYPES = {"text", "input_text", "output_text"}
 
 
+def is_expected_non_text_content(content: Any) -> bool:
+    if isinstance(content, list):
+        if not content:
+            return False
+        saw_structured_part = False
+        for item in content:
+            if isinstance(item, str):
+                return False
+            if not isinstance(item, dict):
+                return False
+            saw_structured_part = True
+            if item.get("type") in TEXT_PART_TYPES or "text" in item or "content" in item:
+                return False
+        return saw_structured_part
+    if isinstance(content, dict):
+        if not content:
+            return False
+        return (
+            content.get("type") not in TEXT_PART_TYPES
+            and "text" not in content
+            and "content" not in content
+        )
+    return False
+
+
 def coerce_text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()

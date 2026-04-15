@@ -71,3 +71,27 @@ def test_empty_tool_only_messages_are_silently_skipped(tmp_path: Path):
     ]
     assert claude.issues == []
     assert codex.issues == []
+
+
+def test_empty_text_messages_are_recorded_as_issues(tmp_path: Path):
+    claude_path = tmp_path / "claude_empty_text.jsonl"
+    claude_path.write_text("\n".join([
+        '{"type":"user","message":{"role":"user","content":"   "},"timestamp":"2026-04-09T07:28:00.000Z","cwd":"/tmp/demo","sessionId":"s1"}',
+        '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":""}]},"timestamp":"2026-04-09T07:28:01.000Z","cwd":"/tmp/demo","sessionId":"s1"}',
+    ]))
+    codex_path = tmp_path / "codex_empty_text.jsonl"
+    codex_path.write_text("\n".join([
+        '{"timestamp":"2026-04-10T09:27:00.000Z","type":"session_meta","payload":{"id":"c1","cwd":"/tmp/demo"}}',
+        '{"timestamp":"2026-04-10T09:27:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":"   "}}',
+        '{"timestamp":"2026-04-10T09:27:02.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":""}]}}',
+    ]))
+
+    claude = parse_claude_session(claude_path)
+    codex = parse_codex_session(codex_path)
+
+    assert claude.messages == []
+    assert codex.messages == []
+    assert len(claude.issues) == 2
+    assert len(codex.issues) == 2
+    assert all("skipped empty message content" in issue for issue in claude.issues)
+    assert all("skipped empty response_item content" in issue for issue in codex.issues)
