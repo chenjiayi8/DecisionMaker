@@ -30,8 +30,12 @@ def _default_claude_projects_dir() -> str:
 
 
 def _resolve_cli_session_dirs(args: argparse.Namespace) -> tuple[str, str]:
-    claude_dir = args.claude_dir or _default_claude_projects_dir()
-    codex_dir = args.codex_dir or _default_codex_sessions_dir()
+    claude_dir = (
+        _default_claude_projects_dir() if args.claude_dir is None else args.claude_dir
+    )
+    codex_dir = (
+        _default_codex_sessions_dir() if args.codex_dir is None else args.codex_dir
+    )
     return claude_dir, codex_dir
 
 
