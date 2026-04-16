@@ -55,10 +55,32 @@ decision-memory setup-local --non-interactive
 
 ## CLI Usage After Setup
 
-After `decision-memory setup-local`, commands read `DECISION_MEMORY_DB` from the app `.env`, so normal production use does not need `--db`:
+After `decision-memory setup-local`, commands read `DECISION_MEMORY_DB` from the app `.env`, so normal production use does not need `--db`.
+
+`decision-memory ingest` scans the canonical local session folders by default:
+
+```text
+~/.codex/sessions
+~/.claude/projects
+```
+
+Run a normal local ingest with:
 
 ```bash
 decision-memory ingest
+```
+
+When run in an interactive terminal, ingest shows a compact progress bar on stderr, for example `50/3000 [###---------------------------]`. The final stdout remains JSON so scripts and pipes can parse command results without filtering progress text.
+
+Override either source folder when needed:
+
+```bash
+decision-memory ingest --codex-dir /path/to/codex/sessions --claude-dir /path/to/claude/projects
+```
+
+Query commands continue to read only local SQLite data after ingestion:
+
+```bash
 decision-memory search-claims --query sqlite
 decision-memory inspect-claim --claim-id <claim-id>
 decision-memory delegate-query --question "Which storage should I use?" --options-json '[{"option_id":"sqlite","label":"SQLite","features":["sqlite","local"]},{"option_id":"postgres","label":"Postgres","features":["postgres","server"]}]'
