@@ -14,6 +14,9 @@ CONFIGURATION_REQUIRED_MESSAGE = (
 DATABASE_MISSING_MESSAGE = (
     "Decision Memory database was not found. Run: decision-memory setup-local"
 )
+PROJECT_ENV_FALLBACK_KEYS = frozenset(
+    {"OPENAI_API_KEY", "DECISION_MEMORY_OPENAI_MODEL"}
+)
 
 
 @dataclass(frozen=True)
@@ -104,7 +107,15 @@ def load_environment() -> dict[str, dict[str, str]]:
 
     project_path = find_project_dotenv()
     if project_path is not None and project_path.resolve() != app_path.resolve():
-        loaded["project"] = load_dotenv_file(project_path, apply=True)
+        project_values = load_dotenv_file(project_path)
+        loaded["project"] = {
+            key: value
+            for key, value in project_values.items()
+            if key in PROJECT_ENV_FALLBACK_KEYS
+        }
+        for key, value in loaded["project"].items():
+            if key not in os.environ:
+                os.environ[key] = value
     return loaded
 
 
