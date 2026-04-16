@@ -174,7 +174,7 @@ def test_resolve_db_path_reports_missing_database(
         resolve_db_path(must_exist=True)
 
 
-def test_load_environment_reads_app_env_before_project_env(
+def test_load_environment_reads_app_env_before_allowed_project_env(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -188,10 +188,16 @@ def test_load_environment_reads_app_env_before_project_env(
         encoding="utf-8",
     )
     (tmp_path / "project" / ".env").write_text(
-        "DECISION_MEMORY_DB=project.db\nPROJECT_ONLY=yes\nSHARED=project\n",
+        "DECISION_MEMORY_DB=project.db\n"
+        "OPENAI_API_KEY=project-key\n"
+        "DECISION_MEMORY_OPENAI_MODEL=project-model\n"
+        "PROJECT_ONLY=yes\n"
+        "SHARED=project\n",
         encoding="utf-8",
     )
     monkeypatch.delenv("DECISION_MEMORY_DB", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("DECISION_MEMORY_OPENAI_MODEL", raising=False)
     monkeypatch.delenv("APP_ONLY", raising=False)
     monkeypatch.delenv("PROJECT_ONLY", raising=False)
     monkeypatch.delenv("SHARED", raising=False)
@@ -205,12 +211,41 @@ def test_load_environment_reads_app_env_before_project_env(
         "SHARED": "app",
     }
     assert loaded["project"] == {
-        "DECISION_MEMORY_DB": "project.db",
-        "PROJECT_ONLY": "yes",
-        "SHARED": "project",
+        "OPENAI_API_KEY": "project-key",
+        "DECISION_MEMORY_OPENAI_MODEL": "project-model",
     }
     assert find_project_dotenv() == tmp_path / "project" / ".env"
     assert os.environ["DECISION_MEMORY_DB"] == "app.db"
+    assert os.environ["OPENAI_API_KEY"] == "project-key"
+    assert os.environ["DECISION_MEMORY_OPENAI_MODEL"] == "project-model"
     assert os.environ["APP_ONLY"] == "yes"
-    assert os.environ["PROJECT_ONLY"] == "yes"
+    assert "PROJECT_ONLY" not in os.environ
     assert os.environ["SHARED"] == "app"
+
+
+def test_load_environment_preserves_process_db_as_explicit_session_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    process_db = tmp_path / "process.db"
+    app_db = tmp_path / "app.db"
+    project_db = tmp_path / "project.db"
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    app_env_path().parent.mkdir(parents=True)
+    app_env_path().write_text(f"DECISION_MEMORY_DB={app_db}\n", encoding="utf-8")
+    (project / ".env").write_text(
+        f"DECISION_MEMORY_DB={project_db}\nOPENAI_API_KEY=project-key\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DECISION_MEMORY_DB", str(process_db))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.chdir(project)
+
+    loaded = load_environment()
+
+    assert loaded["project"] == {"OPENAI_API_KEY": "project-key"}
+    assert os.environ["DECISION_MEMORY_DB"] == str(process_db)
+    assert resolve_db_path() == process_db
+    assert os.environ["OPENAI_API_KEY"] == "project-key"
