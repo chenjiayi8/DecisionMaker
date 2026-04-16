@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
@@ -38,6 +39,11 @@ def _copy_fixture_sessions(target_dir: Path) -> None:
             source.read_text(encoding="utf-8"),
             encoding="utf-8",
         )
+
+
+class _TTYBuffer(io.StringIO):
+    def isatty(self) -> bool:
+        return True
 
 
 @pytest.fixture(autouse=True)
@@ -129,6 +135,111 @@ def test_cli_discover_sessions_partial_override_defaults_only_omitted_source(
     assert explicit_codex_sessions / "codex_session_min.jsonl" in session_files
     assert default_claude_projects / "claude_session_min.jsonl" in session_files
     assert default_codex_sessions / "codex_session_min.jsonl" not in session_files
+
+
+def test_cli_ingest_defaults_to_canonical_dirs_without_progress_when_not_tty(
+    monkeypatch, tmp_path, capsys
+):
+    assert main(["setup-local", "--non-interactive"]) == 0
+    setup_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    config.app_env_path().write_text(
+        f"DECISION_MEMORY_DB={setup_payload['db_path']}\n"
+        "OPENAI_KEY=app-env-key\n"
+        "OPENAI_BASE_URL=https://app.example/v1\n"
+        "OPENAI_MODEL=app-env-model\n",
+        encoding="utf-8",
+    )
+    home = tmp_path / "home"
+    codex_sessions = home / ".codex" / "sessions"
+    claude_projects = home / ".claude" / "projects"
+    _copy_fixture_sessions(codex_sessions)
+    _copy_fixture_sessions(claude_projects)
+    monkeypatch.setenv("HOME", str(home))
+    created_clients = []
+    seen_models = []
+
+    def _fake_openai(**kwargs):
+        created_clients.append(kwargs)
+        return _FakeClient(seen_models)
+
+    monkeypatch.setattr(llm, "OpenAI", _fake_openai)
+
+    assert main(["ingest"]) == 0
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+    assert captured.err == ""
+    assert payload["sources"] == 2
+    assert created_clients == [
+        {"api_key": "app-env-key", "base_url": "https://app.example/v1"},
+        {"api_key": "app-env-key", "base_url": "https://app.example/v1"},
+    ]
+
+
+def test_cli_ingest_renders_tty_progress_to_stderr(monkeypatch, tmp_path, capsys):
+    assert main(["setup-local", "--non-interactive"]) == 0
+    setup_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    config.app_env_path().write_text(
+        f"DECISION_MEMORY_DB={setup_payload['db_path']}\n"
+        "OPENAI_KEY=app-env-key\n"
+        "OPENAI_BASE_URL=https://app.example/v1\n"
+        "OPENAI_MODEL=app-env-model\n",
+        encoding="utf-8",
+    )
+    home = tmp_path / "home"
+    codex_sessions = home / ".codex" / "sessions"
+    claude_projects = home / ".claude" / "projects"
+    _copy_fixture_sessions(codex_sessions)
+    _copy_fixture_sessions(claude_projects)
+    monkeypatch.setenv("HOME", str(home))
+    progress_stream = _TTYBuffer()
+    monkeypatch.setattr(cli.sys, "stderr", progress_stream)
+    seen_models = []
+
+    def _fake_openai(**kwargs):
+        return _FakeClient(seen_models)
+
+    monkeypatch.setattr(llm, "OpenAI", _fake_openai)
+
+    assert main(["ingest"]) == 0
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+    progress = progress_stream.getvalue()
+    assert payload["sources"] == 2
+    assert "\rIngesting sessions" in progress
+    assert "1/2" in progress
+    assert "2/2" in progress
+    assert "100.0%" in progress
+    assert progress.endswith("\n")
+    assert captured.err == ""
+
+
+def test_cli_progress_callback_swallow_stream_rendering_failures():
+    class _WriteFailingTTY:
+        def isatty(self) -> bool:
+            return True
+
+        def write(self, text: str) -> int:
+            raise OSError("stream closed")
+
+        def flush(self) -> None:
+            raise AssertionError("flush should not run after write fails")
+
+    class _FlushFailingTTY(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+        def flush(self) -> None:
+            raise ValueError("stream closed")
+
+    write_callback = cli._progress_callback_for_stream(_WriteFailingTTY())
+    flush_callback = cli._progress_callback_for_stream(_FlushFailingTTY())
+
+    assert write_callback is not None
+    assert flush_callback is not None
+    write_callback(1, 2)
+    flush_callback(2, 2)
 
 
 def test_cli_setup_local_creates_configured_database(capsys):

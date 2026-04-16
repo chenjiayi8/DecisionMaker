@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TextIO
 
 from . import config, db
 from .service import (
@@ -14,6 +17,8 @@ from .service import (
     parse_options_json,
     search_claims,
 )
+
+ProgressCallback = Callable[[int, int], None]
 
 
 def _default_codex_sessions_dir() -> str:
@@ -28,6 +33,39 @@ def _resolve_cli_session_dirs(args: argparse.Namespace) -> tuple[str, str]:
     claude_dir = args.claude_dir or _default_claude_projects_dir()
     codex_dir = args.codex_dir or _default_codex_sessions_dir()
     return claude_dir, codex_dir
+
+
+def _render_progress_bar(
+    current: int,
+    total: int,
+    *,
+    stream: TextIO,
+    label: str = "Ingesting sessions",
+    width: int = 30,
+) -> None:
+    if total <= 0:
+        return
+    bounded_current = min(max(current, 0), total)
+    filled = int(width * bounded_current / total)
+    bar = "#" * filled + "-" * (width - filled)
+    percent = bounded_current / total * 100
+    stream.write(f"\r{label}  {bounded_current}/{total} [{bar}] {percent:5.1f}%")
+    if bounded_current >= total:
+        stream.write("\n")
+    stream.flush()
+
+
+def _progress_callback_for_stream(stream: TextIO) -> ProgressCallback | None:
+    if not stream.isatty():
+        return None
+
+    def update(current: int, total: int) -> None:
+        try:
+            _render_progress_bar(current, total, stream=stream)
+        except (OSError, ValueError):
+            return
+
+    return update
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -80,7 +118,13 @@ def run_command(args: argparse.Namespace) -> dict:
     if args.command == "ingest":
         db_path = config.resolve_db_path(args.db, must_exist=False)
         claude_dir, codex_dir = _resolve_cli_session_dirs(args)
-        return ingest_sessions(db_path, claude_dir=claude_dir, codex_dir=codex_dir)
+        progress_callback = _progress_callback_for_stream(sys.stderr)
+        return ingest_sessions(
+            db_path,
+            claude_dir=claude_dir,
+            codex_dir=codex_dir,
+            progress_callback=progress_callback,
+        )
     if args.command == "search-claims":
         db_path = config.resolve_db_path(args.db, must_exist=True)
         return search_claims(db_path, args.query, args.limit)
