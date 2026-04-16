@@ -17,6 +17,7 @@ UserStance = Literal["accepted", "refused", "revised", "unrelated", "unclear"]
 EvidenceMessageIndex = Annotated[int, Field(ge=0)]
 
 DEFAULT_MODEL = "gpt-5.4-mini"
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 EXTRACTION_INSTRUCTIONS = """You extract durable decision memory from agent/user dialogue.
 Return structured candidates only. Do not store tool-use approvals, shell output,
@@ -63,12 +64,16 @@ class OpenAIExtractor:
 
     @classmethod
     def from_env(cls) -> "OpenAIExtractor":
-        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        api_key = os.environ.get("OPENAI_KEY", "").strip()
         if not api_key:
-            raise ValidationError("OPENAI_API_KEY is required for LLM memory extraction")
-        model = os.environ.get("DECISION_MEMORY_OPENAI_MODEL")
+            raise ValidationError(
+                "OPENAI_KEY is required for LLM memory extraction. "
+                "Run: decision-memory setup-local or edit ~/.local/share/decision-memory/.env"
+            )
+        base_url = os.environ.get("OPENAI_BASE_URL", "").strip() or DEFAULT_BASE_URL
+        model = os.environ.get("OPENAI_MODEL", "")
         return cls(
-            client=OpenAI(api_key=api_key),
+            client=OpenAI(api_key=api_key, base_url=base_url),
             model=model.strip() if model and model.strip() else DEFAULT_MODEL,
         )
 
