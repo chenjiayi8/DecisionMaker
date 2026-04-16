@@ -14,6 +14,9 @@ dependencies = [
   "pydantic>=2.0",
 ]
 
+[project.scripts]
+decision-memory-mcp = "decision_memory.mcp_stdio:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.6.0"]
 
