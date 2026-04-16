@@ -244,6 +244,88 @@ def test_setup_local_chmods_existing_env_file_before_writing_secret(
     assert result.env_path.stat().st_mode & 0o777 == 0o600
 
 
+def test_setup_local_interactive_writes_prompted_values(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    custom_db = tmp_path / "interactive.db"
+    prompts: list[str] = []
+    values = iter([str(custom_db), "https://custom.example/v1", "custom-model"])
+
+    def fake_input(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(values)
+
+    def fake_secret(prompt: str) -> str:
+        prompts.append(prompt)
+        return "custom-key"
+
+    result = setup_local(
+        interactive=True,
+        input_func=fake_input,
+        secret_input_func=fake_secret,
+    )
+
+    assert result.db_path == custom_db
+    assert custom_db.exists()
+    assert app_env_path().read_text(encoding="utf-8") == (
+        f"DECISION_MEMORY_DB={custom_db}\n"
+        "OPENAI_KEY=custom-key\n"
+        "OPENAI_BASE_URL=https://custom.example/v1\n"
+        "OPENAI_MODEL=custom-model\n"
+    )
+    assert any("DECISION_MEMORY_DB" in prompt for prompt in prompts)
+    assert any("OPENAI_KEY" in prompt for prompt in prompts)
+    assert any("OPENAI_BASE_URL" in prompt for prompt in prompts)
+    assert any("OPENAI_MODEL" in prompt for prompt in prompts)
+
+
+def test_setup_local_interactive_enter_preserves_existing_values(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    env_path = tmp_path / "xdg" / "decision-memory" / ".env"
+    env_path.parent.mkdir(parents=True)
+    custom_db = tmp_path / "existing.db"
+    env_path.write_text(
+        f"DECISION_MEMORY_DB={custom_db}\n"
+        "OPENAI_KEY=existing-secret\n"
+        "OPENAI_BASE_URL=https://existing.example/v1\n"
+        "OPENAI_MODEL=existing-model\n"
+        "CUSTOM=value\n",
+        encoding="utf-8",
+    )
+    prompts: list[str] = []
+
+    def fake_input(prompt: str) -> str:
+        prompts.append(prompt)
+        return ""
+
+    def fake_secret(prompt: str) -> str:
+        prompts.append(prompt)
+        return ""
+
+    result = setup_local(
+        interactive=True,
+        input_func=fake_input,
+        secret_input_func=fake_secret,
+    )
+
+    assert result.db_path == custom_db
+    assert env_path.read_text(encoding="utf-8") == (
+        f"DECISION_MEMORY_DB={custom_db}\n"
+        "OPENAI_KEY=existing-secret\n"
+        "OPENAI_BASE_URL=https://existing.example/v1\n"
+        "OPENAI_MODEL=existing-model\n"
+        "CUSTOM=value\n"
+    )
+    key_prompts = [prompt for prompt in prompts if "OPENAI_KEY" in prompt]
+    assert key_prompts == ["OPENAI_KEY [current: exi...cret; Enter to keep]: "]
+    assert "existing-secret" not in key_prompts[0]
+
+
 def test_resolve_db_path_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("DECISION_MEMORY_DB", str(tmp_path / "process.db"))
