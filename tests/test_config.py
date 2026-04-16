@@ -8,12 +8,15 @@ import pytest
 
 from decision_memory import db
 from decision_memory.config import (
+    DEFAULT_OPENAI_BASE_URL,
+    DEFAULT_OPENAI_MODEL,
     app_dir,
     app_env_path,
     default_db_path,
     find_project_dotenv,
     load_dotenv_file,
     load_environment,
+    mask_secret,
     parse_dotenv_value,
     resolve_db_path,
     setup_local,
@@ -35,6 +38,12 @@ def test_parse_dotenv_value_handles_quotes_and_inline_comments() -> None:
     assert parse_dotenv_value("plain#not-comment") == "plain#not-comment"
 
 
+def test_mask_secret_hides_normal_length_values() -> None:
+    assert mask_secret("") == ""
+    assert mask_secret("short") == "*****"
+    assert mask_secret("sk-abcdefghijklmnopqrstuvwxyz") == "sk-...wxyz"
+
+
 def test_load_dotenv_file_preserves_existing_environment(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -45,7 +54,7 @@ def test_load_dotenv_file_preserves_existing_environment(
             [
                 "# comment",
                 "export DECISION_MEMORY_DB=from-file.db",
-                "DECISION_MEMORY_OPENAI_MODEL='gpt-5.4-mini' # default model",
+                f"OPENAI_MODEL='{DEFAULT_OPENAI_MODEL}' # default model",
                 "MALFORMED_LINE",
                 "PLAIN=plain#not-comment",
             ]
@@ -54,18 +63,18 @@ def test_load_dotenv_file_preserves_existing_environment(
         encoding="utf-8",
     )
     monkeypatch.setenv("DECISION_MEMORY_DB", "from-process.db")
-    monkeypatch.delenv("DECISION_MEMORY_OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.delenv("PLAIN", raising=False)
 
     values = load_dotenv_file(env_path, apply=True)
 
     assert values == {
         "DECISION_MEMORY_DB": "from-file.db",
-        "DECISION_MEMORY_OPENAI_MODEL": "gpt-5.4-mini",
+        "OPENAI_MODEL": DEFAULT_OPENAI_MODEL,
         "PLAIN": "plain#not-comment",
     }
     assert os.environ["DECISION_MEMORY_DB"] == "from-process.db"
-    assert os.environ["DECISION_MEMORY_OPENAI_MODEL"] == "gpt-5.4-mini"
+    assert os.environ["OPENAI_MODEL"] == DEFAULT_OPENAI_MODEL
     assert os.environ["PLAIN"] == "plain#not-comment"
 
 
@@ -88,12 +97,12 @@ def test_find_project_dotenv_ignores_directory_named_env(
     assert find_project_dotenv() is None
 
 
-def test_setup_local_creates_env_and_database(
+def test_setup_local_non_interactive_creates_env_and_database(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
 
-    result = setup_local()
+    result = setup_local(interactive=False)
 
     expected_app_dir = tmp_path / "xdg" / "decision-memory"
     expected_env_path = expected_app_dir / ".env"
@@ -104,8 +113,9 @@ def test_setup_local_creates_env_and_database(
     assert result.schema_version == db.SCHEMA_VERSION
     assert expected_env_path.read_text(encoding="utf-8") == (
         f"DECISION_MEMORY_DB={expected_db_path}\n"
-        "DECISION_MEMORY_OPENAI_MODEL=gpt-5.4-mini\n"
-        "# OPENAI_API_KEY=\n"
+        "OPENAI_KEY=\n"
+        f"OPENAI_BASE_URL={DEFAULT_OPENAI_BASE_URL}\n"
+        f"OPENAI_MODEL={DEFAULT_OPENAI_MODEL}\n"
     )
     assert expected_db_path.exists()
     with sqlite3.connect(expected_db_path) as conn:
@@ -115,7 +125,39 @@ def test_setup_local_creates_env_and_database(
     assert schema_version == str(db.SCHEMA_VERSION)
 
 
-def test_setup_local_is_idempotent_and_preserves_existing_env(
+def test_setup_local_non_interactive_preserves_existing_values_and_unknown_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    env_path = tmp_path / "xdg" / "decision-memory" / ".env"
+    env_path.parent.mkdir(parents=True)
+    custom_db = tmp_path / "custom.db"
+    env_path.write_text(
+        f"DECISION_MEMORY_DB={custom_db}\n"
+        "OPENAI_KEY=existing-key\n"
+        "OPENAI_BASE_URL=https://llm.example/v1\n"
+        "OPENAI_MODEL=custom-model\n"
+        "CUSTOM=value\n",
+        encoding="utf-8",
+    )
+
+    first = setup_local(interactive=False)
+    second = setup_local(interactive=False)
+
+    assert first == second
+    assert env_path.read_text(encoding="utf-8") == (
+        f"DECISION_MEMORY_DB={custom_db}\n"
+        "OPENAI_KEY=existing-key\n"
+        "OPENAI_BASE_URL=https://llm.example/v1\n"
+        "OPENAI_MODEL=custom-model\n"
+        "CUSTOM=value\n"
+    )
+    assert first.db_path == custom_db
+    assert custom_db.exists()
+
+
+def test_setup_local_non_interactive_adds_missing_known_keys(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -125,13 +167,16 @@ def test_setup_local_is_idempotent_and_preserves_existing_env(
     custom_db = tmp_path / "custom.db"
     env_path.write_text(f"DECISION_MEMORY_DB={custom_db}\nCUSTOM=value\n", encoding="utf-8")
 
-    first = setup_local()
-    second = setup_local()
+    result = setup_local(interactive=False)
 
-    assert first == second
-    assert env_path.read_text(encoding="utf-8") == f"DECISION_MEMORY_DB={custom_db}\nCUSTOM=value\n"
-    assert first.db_path == custom_db
-    assert custom_db.exists()
+    assert result.db_path == custom_db
+    assert env_path.read_text(encoding="utf-8") == (
+        f"DECISION_MEMORY_DB={custom_db}\n"
+        "OPENAI_KEY=\n"
+        f"OPENAI_BASE_URL={DEFAULT_OPENAI_BASE_URL}\n"
+        f"OPENAI_MODEL={DEFAULT_OPENAI_MODEL}\n"
+        "CUSTOM=value\n"
+    )
 
 
 def test_resolve_db_path_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -189,18 +234,27 @@ def test_load_environment_reads_app_env_before_allowed_project_env(
     )
     (tmp_path / "project" / ".env").write_text(
         "DECISION_MEMORY_DB=project.db\n"
-        "OPENAI_API_KEY=project-key\n"
-        "DECISION_MEMORY_OPENAI_MODEL=project-model\n"
+        "OPENAI_KEY=project-key\n"
+        "OPENAI_BASE_URL=https://project.example/v1\n"
+        "OPENAI_MODEL=project-model\n"
+        "OPENAI_API_KEY=old-project-key\n"
+        "DECISION_MEMORY_OPENAI_MODEL=old-project-model\n"
         "PROJECT_ONLY=yes\n"
         "SHARED=project\n",
         encoding="utf-8",
     )
-    monkeypatch.delenv("DECISION_MEMORY_DB", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("DECISION_MEMORY_OPENAI_MODEL", raising=False)
-    monkeypatch.delenv("APP_ONLY", raising=False)
-    monkeypatch.delenv("PROJECT_ONLY", raising=False)
-    monkeypatch.delenv("SHARED", raising=False)
+    for key in (
+        "DECISION_MEMORY_DB",
+        "OPENAI_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
+        "OPENAI_API_KEY",
+        "DECISION_MEMORY_OPENAI_MODEL",
+        "APP_ONLY",
+        "PROJECT_ONLY",
+        "SHARED",
+    ):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(project)
 
     loaded = load_environment()
@@ -211,13 +265,17 @@ def test_load_environment_reads_app_env_before_allowed_project_env(
         "SHARED": "app",
     }
     assert loaded["project"] == {
-        "OPENAI_API_KEY": "project-key",
-        "DECISION_MEMORY_OPENAI_MODEL": "project-model",
+        "OPENAI_KEY": "project-key",
+        "OPENAI_BASE_URL": "https://project.example/v1",
+        "OPENAI_MODEL": "project-model",
     }
     assert find_project_dotenv() == tmp_path / "project" / ".env"
     assert os.environ["DECISION_MEMORY_DB"] == "app.db"
-    assert os.environ["OPENAI_API_KEY"] == "project-key"
-    assert os.environ["DECISION_MEMORY_OPENAI_MODEL"] == "project-model"
+    assert os.environ["OPENAI_KEY"] == "project-key"
+    assert os.environ["OPENAI_BASE_URL"] == "https://project.example/v1"
+    assert os.environ["OPENAI_MODEL"] == "project-model"
+    assert "OPENAI_API_KEY" not in os.environ
+    assert "DECISION_MEMORY_OPENAI_MODEL" not in os.environ
     assert os.environ["APP_ONLY"] == "yes"
     assert "PROJECT_ONLY" not in os.environ
     assert os.environ["SHARED"] == "app"
@@ -236,16 +294,16 @@ def test_load_environment_preserves_process_db_as_explicit_session_override(
     app_env_path().parent.mkdir(parents=True)
     app_env_path().write_text(f"DECISION_MEMORY_DB={app_db}\n", encoding="utf-8")
     (project / ".env").write_text(
-        f"DECISION_MEMORY_DB={project_db}\nOPENAI_API_KEY=project-key\n",
+        f"DECISION_MEMORY_DB={project_db}\nOPENAI_KEY=project-key\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("DECISION_MEMORY_DB", str(process_db))
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_KEY", raising=False)
     monkeypatch.chdir(project)
 
     loaded = load_environment()
 
-    assert loaded["project"] == {"OPENAI_API_KEY": "project-key"}
+    assert loaded["project"] == {"OPENAI_KEY": "project-key"}
     assert os.environ["DECISION_MEMORY_DB"] == str(process_db)
     assert resolve_db_path() == process_db
-    assert os.environ["OPENAI_API_KEY"] == "project-key"
+    assert os.environ["OPENAI_KEY"] == "project-key"
