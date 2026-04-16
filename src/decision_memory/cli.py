@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 
 from . import config, db
 from .service import (
@@ -13,6 +14,20 @@ from .service import (
     parse_options_json,
     search_claims,
 )
+
+
+def _default_codex_sessions_dir() -> str:
+    return str(Path.home() / ".codex" / "sessions")
+
+
+def _default_claude_projects_dir() -> str:
+    return str(Path.home() / ".claude" / "projects")
+
+
+def _resolve_cli_session_dirs(args: argparse.Namespace) -> tuple[str, str]:
+    claude_dir = args.claude_dir or _default_claude_projects_dir()
+    codex_dir = args.codex_dir or _default_codex_sessions_dir()
+    return claude_dir, codex_dir
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -60,10 +75,12 @@ def run_command(args: argparse.Namespace) -> dict:
         db_path = config.resolve_db_path(args.db, must_exist=False)
         return {"schema_version": db.initialize_database(db_path)}
     if args.command == "discover-sessions":
-        return {"sessions": discover_sessions(claude_dir=args.claude_dir, codex_dir=args.codex_dir)}
+        claude_dir, codex_dir = _resolve_cli_session_dirs(args)
+        return {"sessions": discover_sessions(claude_dir=claude_dir, codex_dir=codex_dir)}
     if args.command == "ingest":
         db_path = config.resolve_db_path(args.db, must_exist=False)
-        return ingest_sessions(db_path, claude_dir=args.claude_dir, codex_dir=args.codex_dir)
+        claude_dir, codex_dir = _resolve_cli_session_dirs(args)
+        return ingest_sessions(db_path, claude_dir=claude_dir, codex_dir=codex_dir)
     if args.command == "search-claims":
         db_path = config.resolve_db_path(args.db, must_exist=True)
         return search_claims(db_path, args.query, args.limit)

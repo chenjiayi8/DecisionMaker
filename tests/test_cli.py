@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from decision_memory import config, db
+from decision_memory import cli, config, db
 from decision_memory.cli import main
 from decision_memory.extract import llm
 from decision_memory.extract.llm import ExtractedMemoryBatch
@@ -30,6 +30,16 @@ class _FakeClient:
         self.responses = _FakeResponses(seen_model)
 
 
+def _copy_fixture_sessions(target_dir: Path) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    fixtures_dir = Path(__file__).parent / "fixtures"
+    for source in fixtures_dir.glob("*.jsonl"):
+        (target_dir / source.name).write_text(
+            source.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+
 @pytest.fixture(autouse=True)
 def _isolated_cli_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
@@ -42,6 +52,83 @@ def _isolated_cli_environment(monkeypatch, tmp_path):
         "OPENAI_API_KEY",
     ):
         monkeypatch.delenv(key, raising=False)
+
+
+def test_cli_discover_sessions_defaults_to_canonical_session_dirs(
+    monkeypatch, tmp_path, capsys
+):
+    home = tmp_path / "home"
+    codex_sessions = home / ".codex" / "sessions"
+    claude_projects = home / ".claude" / "projects"
+    _copy_fixture_sessions(codex_sessions)
+    _copy_fixture_sessions(claude_projects)
+    monkeypatch.setenv("HOME", str(home))
+
+    assert cli.main(["discover-sessions"]) == 0
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    session_files = {Path(session["session_file"]) for session in payload["sessions"]}
+    assert codex_sessions / "codex_session_min.jsonl" in session_files
+    assert claude_projects / "claude_session_min.jsonl" in session_files
+
+
+def test_cli_discover_sessions_explicit_dirs_override_defaults(
+    monkeypatch, tmp_path, capsys
+):
+    home = tmp_path / "home"
+    default_codex_sessions = home / ".codex" / "sessions"
+    default_claude_projects = home / ".claude" / "projects"
+    explicit_codex_sessions = tmp_path / "explicit-codex"
+    explicit_claude_projects = tmp_path / "explicit-claude"
+    _copy_fixture_sessions(default_codex_sessions)
+    _copy_fixture_sessions(default_claude_projects)
+    _copy_fixture_sessions(explicit_codex_sessions)
+    _copy_fixture_sessions(explicit_claude_projects)
+    monkeypatch.setenv("HOME", str(home))
+
+    assert (
+        cli.main(
+            [
+                "discover-sessions",
+                "--codex-dir",
+                str(explicit_codex_sessions),
+                "--claude-dir",
+                str(explicit_claude_projects),
+            ]
+        )
+        == 0
+    )
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    session_files = {Path(session["session_file"]) for session in payload["sessions"]}
+    assert explicit_codex_sessions / "codex_session_min.jsonl" in session_files
+    assert explicit_claude_projects / "claude_session_min.jsonl" in session_files
+    assert default_codex_sessions / "codex_session_min.jsonl" not in session_files
+    assert default_claude_projects / "claude_session_min.jsonl" not in session_files
+
+
+def test_cli_discover_sessions_partial_override_defaults_only_omitted_source(
+    monkeypatch, tmp_path, capsys
+):
+    home = tmp_path / "home"
+    default_codex_sessions = home / ".codex" / "sessions"
+    default_claude_projects = home / ".claude" / "projects"
+    explicit_codex_sessions = tmp_path / "explicit-codex"
+    _copy_fixture_sessions(default_codex_sessions)
+    _copy_fixture_sessions(default_claude_projects)
+    _copy_fixture_sessions(explicit_codex_sessions)
+    monkeypatch.setenv("HOME", str(home))
+
+    assert (
+        cli.main(["discover-sessions", "--codex-dir", str(explicit_codex_sessions)])
+        == 0
+    )
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    session_files = {Path(session["session_file"]) for session in payload["sessions"]}
+    assert explicit_codex_sessions / "codex_session_min.jsonl" in session_files
+    assert default_claude_projects / "claude_session_min.jsonl" in session_files
+    assert default_codex_sessions / "codex_session_min.jsonl" not in session_files
 
 
 def test_cli_setup_local_creates_configured_database(capsys):
