@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from . import db
@@ -13,6 +15,8 @@ from .ingest import parse_claude_session, parse_codex_session
 from .models import QueryOption, to_dict
 from .resolve import resolve_options
 from .rewrite import rewrite_query
+
+ProgressCallback = Callable[[int, int], None]
 
 
 def current_branch() -> str | None:
@@ -46,7 +50,7 @@ def discover_sessions(*, claude_dir: str | None = None, codex_dir: str | None = 
     return sessions
 
 
-def _parse_session(source_type: str, path):
+def _parse_session(source_type: str, path: Path):
     if source_type == "claude":
         return parse_claude_session(path)
     if source_type == "codex":
@@ -60,24 +64,31 @@ def ingest_sessions(
     claude_dir: str | None = None,
     codex_dir: str | None = None,
     extractor: MemoryExtractor | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     db.initialize_database(db_path)
     totals = {"sources": 0, "claims": 0, "spans": 0, "issues": []}
+    session_files = discover_session_files(claude_dir=claude_dir, codex_dir=codex_dir)
+    total_sessions = len(session_files)
     with db.connect(db_path) as conn:
-        for source_type, path in discover_session_files(claude_dir=claude_dir, codex_dir=codex_dir):
-            transcript = _parse_session(source_type, path)
-            totals["issues"].extend(transcript.issues)
-            phase = detect_design_phase(transcript)
-            if phase is None:
-                continue
-            if db.extraction_phase_exists_for_session(conn, transcript.session, phase):
-                continue
-            phase_transcript = slice_transcript_to_phase(transcript, phase)
-            bundle = extract_claims(phase_transcript, extractor=extractor, phase_window=phase)
-            counts = db.ingest_claim_bundle(conn, transcript.session, bundle, phase_window=phase)
-            totals["sources"] += counts["sources"]
-            totals["claims"] += counts["claims"]
-            totals["spans"] += counts["spans"]
+        for index, (source_type, path) in enumerate(session_files, start=1):
+            try:
+                transcript = _parse_session(source_type, path)
+                totals["issues"].extend(transcript.issues)
+                phase = detect_design_phase(transcript)
+                if phase is None:
+                    continue
+                if db.extraction_phase_exists_for_session(conn, transcript.session, phase):
+                    continue
+                phase_transcript = slice_transcript_to_phase(transcript, phase)
+                bundle = extract_claims(phase_transcript, extractor=extractor, phase_window=phase)
+                counts = db.ingest_claim_bundle(conn, transcript.session, bundle, phase_window=phase)
+                totals["sources"] += counts["sources"]
+                totals["claims"] += counts["claims"]
+                totals["spans"] += counts["spans"]
+            finally:
+                if progress_callback is not None:
+                    progress_callback(index, total_sessions)
     return totals
 
 

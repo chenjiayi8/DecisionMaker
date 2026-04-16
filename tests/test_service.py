@@ -53,6 +53,50 @@ def test_ingest_sessions_allows_data_ingest_on_main_branch(tmp_path, monkeypatch
     assert result["sources"] == 2
 
 
+def test_ingest_sessions_without_dirs_still_scans_no_sources(tmp_path, memory_extractor):
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        extractor=memory_extractor,
+    )
+
+    assert result == {"sources": 0, "claims": 0, "spans": 0, "issues": []}
+
+
+def test_ingest_sessions_progress_callback_counts_discovered_sessions(
+    tmp_path,
+    memory_extractor,
+):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "a_plain.jsonl",
+        [
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+        ],
+    )
+    _write_claude_session(
+        session_dir / "b_design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    progress_events: list[tuple[int, int]] = []
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+        extractor=memory_extractor,
+        progress_callback=lambda current, total: progress_events.append((current, total)),
+    )
+
+    assert result["claims"] == 1
+    assert progress_events == [(1, 2), (2, 2)]
+
+
 def test_ingest_sessions_skips_sessions_without_design_phase(tmp_path, memory_extractor):
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()
