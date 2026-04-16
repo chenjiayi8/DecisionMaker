@@ -182,23 +182,26 @@ def test_extracted_memory_rejects_negative_evidence_index():
 
 
 def test_openai_extractor_requires_api_key(monkeypatch):
+    monkeypatch.delenv("OPENAI_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-    with pytest.raises(ValidationError, match="OPENAI_API_KEY"):
+    with pytest.raises(ValidationError, match="OPENAI_KEY"):
         OpenAIExtractor.from_env()
 
 
 def test_openai_extractor_requires_non_blank_api_key(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "   ")
+    monkeypatch.setenv("OPENAI_KEY", "   ")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-    with pytest.raises(ValidationError, match="OPENAI_API_KEY"):
+    with pytest.raises(ValidationError, match="OPENAI_KEY"):
         OpenAIExtractor.from_env()
 
 
-def test_openai_extractor_blank_model_env_falls_back_to_default(monkeypatch):
+def test_openai_extractor_blank_model_and_base_url_fall_back_to_defaults(monkeypatch):
     created_clients = []
-    monkeypatch.setenv("OPENAI_API_KEY", " test-key ")
-    monkeypatch.setenv("DECISION_MEMORY_OPENAI_MODEL", "")
+    monkeypatch.setenv("OPENAI_KEY", " test-key ")
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    monkeypatch.setenv("OPENAI_MODEL", "")
 
     def _fake_openai(**kwargs):
         created_clients.append(kwargs)
@@ -209,7 +212,38 @@ def test_openai_extractor_blank_model_env_falls_back_to_default(monkeypatch):
     extractor = OpenAIExtractor.from_env()
 
     assert extractor.model == llm.DEFAULT_MODEL
-    assert created_clients == [{"api_key": "test-key"}]
+    assert created_clients == [
+        {"api_key": "test-key", "base_url": "https://api.openai.com/v1"}
+    ]
+
+
+def test_openai_extractor_uses_openai_compatible_base_url(monkeypatch):
+    created_clients = []
+    monkeypatch.setenv("OPENAI_KEY", " compatible-key ")
+    monkeypatch.setenv("OPENAI_BASE_URL", " https://compatible.example/v1 ")
+    monkeypatch.setenv("OPENAI_MODEL", " compatible-model ")
+
+    def _fake_openai(**kwargs):
+        created_clients.append(kwargs)
+        return _FakeClient()
+
+    monkeypatch.setattr(llm, "OpenAI", _fake_openai)
+
+    extractor = OpenAIExtractor.from_env()
+
+    assert extractor.model == "compatible-model"
+    assert created_clients == [
+        {"api_key": "compatible-key", "base_url": "https://compatible.example/v1"}
+    ]
+
+
+def test_openai_extractor_ignores_old_env_names(monkeypatch):
+    monkeypatch.delenv("OPENAI_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "old-key")
+    monkeypatch.setenv("DECISION_MEMORY_OPENAI_MODEL", "old-model")
+
+    with pytest.raises(ValidationError, match="OPENAI_KEY"):
+        OpenAIExtractor.from_env()
 
 
 class _FakeResponses:
