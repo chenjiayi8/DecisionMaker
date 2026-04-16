@@ -70,6 +70,16 @@ Run a normal local ingest with:
 decision-memory ingest
 ```
 
+Preview the same default sources before ingesting with:
+
+```bash
+decision-memory discover-sessions
+```
+
+`decision-memory discover-sessions` scans the same `~/.codex/sessions` and
+`~/.claude/projects` folders by default, and accepts the same `--codex-dir` and
+`--claude-dir` override flags.
+
 When run in an interactive terminal, ingest shows a compact progress bar on stderr, for example `50/3000 [###---------------------------]`. The final stdout remains JSON so scripts and pipes can parse command results without filtering progress text.
 
 Override either source folder when needed:

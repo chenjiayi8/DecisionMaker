@@ -113,6 +113,24 @@ def test_cli_discover_sessions_explicit_dirs_override_defaults(
     assert default_claude_projects / "claude_session_min.jsonl" not in session_files
 
 
+def test_cli_discover_sessions_explicit_empty_dirs_do_not_use_defaults(
+    monkeypatch, tmp_path, capsys
+):
+    home = tmp_path / "home"
+    default_codex_sessions = home / ".codex" / "sessions"
+    default_claude_projects = home / ".claude" / "projects"
+    _copy_fixture_sessions(default_codex_sessions)
+    _copy_fixture_sessions(default_claude_projects)
+    monkeypatch.setenv("HOME", str(home))
+
+    assert (
+        cli.main(["discover-sessions", "--codex-dir", "", "--claude-dir", ""]) == 0
+    )
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["sessions"] == []
+
+
 def test_cli_discover_sessions_partial_override_defaults_only_omitted_source(
     monkeypatch, tmp_path, capsys
 ):
