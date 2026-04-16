@@ -3,9 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from decision_memory import config
 from decision_memory.cli import main
 from decision_memory.extract import llm
 from decision_memory.extract.llm import ExtractedMemoryBatch
+from decision_memory.service import ingest_sessions
 
 
 class _FakeResponses:
@@ -24,6 +28,105 @@ class _FakeResponses:
 class _FakeClient:
     def __init__(self, seen_model):
         self.responses = _FakeResponses(seen_model)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cli_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    for key in (
+        "DECISION_MEMORY_DB",
+        "DECISION_MEMORY_OPENAI_MODEL",
+        "OPENAI_API_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_cli_setup_local_creates_configured_database(capsys):
+    assert main(["setup-local"]) == 0
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert Path(payload["app_dir"]) == config.app_dir()
+    assert Path(payload["env_path"]) == config.app_env_path()
+    assert Path(payload["db_path"]) == config.default_db_path()
+    assert payload["schema_version"] == 3
+    assert config.app_env_path().exists()
+    assert config.default_db_path().exists()
+
+
+def test_cli_search_uses_configured_database_when_db_omitted(
+    memory_extractor, capsys
+):
+    assert main(["setup-local"]) == 0
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    ingest_sessions(
+        payload["db_path"],
+        claude_dir="tests/fixtures",
+        codex_dir="tests/fixtures",
+        extractor=memory_extractor,
+    )
+
+    assert main(["search-claims", "--query", "sqlite"]) == 0
+
+    output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert output["claims"]
+
+
+def test_cli_explicit_db_overrides_configured_database(populated_db, capsys):
+    assert main(["setup-local"]) == 0
+    capsys.readouterr()
+
+    assert main(["search-claims", "--db", str(populated_db), "--query", "sqlite"]) == 0
+
+    output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert output["claims"]
+
+
+def test_cli_missing_config_for_omitted_db_is_actionable(capsys):
+    assert main(["search-claims", "--query", "sqlite"]) == 2
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["error_code"] == "invalid_input"
+    assert "setup-local" in payload["message"]
+
+
+def test_cli_ingest_uses_app_env_openai_key_and_db(monkeypatch, capsys):
+    assert main(["setup-local"]) == 0
+    setup_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    config.app_env_path().write_text(
+        f"DECISION_MEMORY_DB={setup_payload['db_path']}\n"
+        "OPENAI_API_KEY=app-env-key\n"
+        "DECISION_MEMORY_OPENAI_MODEL=app-env-model\n",
+        encoding="utf-8",
+    )
+    fixtures_dir = Path(__file__).parent / "fixtures"
+    created_clients = []
+    seen_models = []
+
+    def _fake_openai(**kwargs):
+        created_clients.append(kwargs)
+        return _FakeClient(seen_models)
+
+    monkeypatch.setattr(llm, "OpenAI", _fake_openai)
+
+    assert (
+        main(
+            [
+                "ingest",
+                "--claude-dir",
+                str(fixtures_dir),
+                "--codex-dir",
+                str(fixtures_dir),
+            ]
+        )
+        == 0
+    )
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["sources"] == 2
+    assert config.default_db_path().exists()
+    assert created_clients == [{"api_key": "app-env-key"}, {"api_key": "app-env-key"}]
+    assert seen_models
+    assert set(seen_models) == {"app-env-model"}
 
 
 def test_cli_success_and_exit_codes(populated_db, options_json, capsys):
