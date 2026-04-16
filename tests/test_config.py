@@ -69,6 +69,25 @@ def test_load_dotenv_file_preserves_existing_environment(
     assert os.environ["PLAIN"] == "plain#not-comment"
 
 
+def test_load_dotenv_file_ignores_non_file_paths(tmp_path: Path) -> None:
+    env_path = tmp_path / ".env"
+    env_path.mkdir()
+
+    assert load_dotenv_file(env_path, apply=True) == {}
+
+
+def test_find_project_dotenv_ignores_directory_named_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").mkdir()
+    monkeypatch.chdir(project)
+
+    assert find_project_dotenv() is None
+
+
 def test_setup_local_creates_env_and_database(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

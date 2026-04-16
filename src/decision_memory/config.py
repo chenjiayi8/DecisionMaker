@@ -59,11 +59,15 @@ def parse_dotenv_value(raw_value: str) -> str:
 
 def load_dotenv_file(path: str | Path, apply: bool = False) -> dict[str, str]:
     env_path = Path(path)
-    if not env_path.exists():
+    if not env_path.is_file():
         return {}
 
     values: dict[str, str] = {}
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    for raw_line in lines:
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -89,7 +93,7 @@ def find_project_dotenv(start: str | Path | None = None) -> Path | None:
     current = current.resolve()
     for directory in (current, *current.parents):
         candidate = directory / ".env"
-        if candidate.exists():
+        if candidate.is_file():
             return candidate
     return None
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from decision_memory import config
+from decision_memory import config, db
 from decision_memory.cli import main
 from decision_memory.extract import llm
 from decision_memory.extract.llm import ExtractedMemoryBatch
@@ -48,7 +48,7 @@ def test_cli_setup_local_creates_configured_database(capsys):
     assert Path(payload["app_dir"]) == config.app_dir()
     assert Path(payload["env_path"]) == config.app_env_path()
     assert Path(payload["db_path"]) == config.default_db_path()
-    assert payload["schema_version"] == 3
+    assert payload["schema_version"] == db.SCHEMA_VERSION
     assert config.app_env_path().exists()
     assert config.default_db_path().exists()
 
@@ -58,14 +58,32 @@ def test_cli_search_uses_configured_database_when_db_omitted(
 ):
     assert main(["setup-local"]) == 0
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    fixtures_dir = Path(__file__).parent / "fixtures"
     ingest_sessions(
         payload["db_path"],
-        claude_dir="tests/fixtures",
-        codex_dir="tests/fixtures",
+        claude_dir=str(fixtures_dir),
+        codex_dir=str(fixtures_dir),
         extractor=memory_extractor,
     )
 
     assert main(["search-claims", "--query", "sqlite"]) == 0
+
+    output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert output["claims"]
+
+
+def test_cli_ignores_non_file_project_env_for_setup_and_explicit_db(
+    populated_db, tmp_path, monkeypatch, capsys
+):
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    (project_dir / ".env").mkdir()
+    monkeypatch.chdir(project_dir)
+
+    assert main(["setup-local"]) == 0
+    capsys.readouterr()
+
+    assert main(["search-claims", "--db", str(populated_db), "--query", "sqlite"]) == 0
 
     output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert output["claims"]
