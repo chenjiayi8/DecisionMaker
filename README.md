@@ -8,7 +8,9 @@ Local, evidence-backed decision memory for Claude/Codex sessions. It discovers l
 - Derive stable project identity from `cwd` (git-root basename preferred).
 - Normalize transcripts, extract conservative claims, and persist sources, claims, and evidence in SQLite with deterministic IDs.
 - Resolve option queries with grounded evidence references through CLI and MCP tool wrappers.
-- Keep production data local: the database is private to this machine unless you copy or sync it elsewhere. Evidence snippets are stored in the local/private DB; the extractor redacts common secrets and email addresses, but session logs can still contain sensitive context.
+- Keep production data local after ingestion: the database is private to this machine unless you copy or sync it elsewhere. Evidence snippets are stored in the local/private DB; the extractor redacts common secrets and email addresses, but session logs can still contain sensitive context.
+- `decision-memory ingest` sends redacted dialogue windows to the OpenAI API with `store=false`. Redaction is best-effort; do not ingest transcripts that cannot be sent to OpenAI.
+- `search-claims`, `inspect-claim`, `delegate-query`, `explain-choice`, and MCP reads use only local SQLite after ingestion and do not call OpenAI.
 
 ## Local Production Install
 
@@ -40,7 +42,7 @@ DECISION_MEMORY_OPENAI_MODEL=gpt-5.4-mini
 # OPENAI_API_KEY=
 ```
 
-`OPENAI_API_KEY` is required only for `decision-memory ingest`; query commands and MCP reads use the existing SQLite data without calling OpenAI.
+`OPENAI_API_KEY` is required only for `decision-memory ingest`, which sends best-effort redacted dialogue windows to OpenAI with `store=false`. Do not ingest transcripts that cannot be sent to OpenAI. Query commands and MCP reads use the existing SQLite data without calling OpenAI after ingestion.
 
 ## CLI Usage After Setup
 
@@ -50,9 +52,11 @@ After `decision-memory setup-local`, commands read `DECISION_MEMORY_DB` from the
 decision-memory ingest
 decision-memory search-claims --query sqlite
 decision-memory inspect-claim --claim-id <claim-id>
-decision-memory delegate-query --question "Which storage should I use?" --options-json '["sqlite","postgres"]'
-decision-memory explain-choice --question "Why sqlite?" --options-json '["sqlite","postgres"]'
+decision-memory delegate-query --question "Which storage should I use?" --options-json '[{"option_id":"sqlite","label":"SQLite","features":["sqlite","local"]},{"option_id":"postgres","label":"Postgres","features":["postgres","server"]}]'
+decision-memory explain-choice --question "Why sqlite?" --options-json '[{"option_id":"sqlite","label":"SQLite","features":["sqlite","local"]},{"option_id":"postgres","label":"Postgres","features":["postgres","server"]}]'
 ```
+
+Each `--options-json` entry must be an object with `option_id`, `label`, and `features`; `features` is a list of search terms for that option.
 
 Use `--db /path/to/decision-memory.db` on CLI commands or `decision-memory-mcp --db /path/to/decision-memory.db` only when you intentionally want to override the configured production database.
 
