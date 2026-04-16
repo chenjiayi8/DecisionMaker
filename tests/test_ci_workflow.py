@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 from pathlib import Path
@@ -56,6 +57,10 @@ def _options_json_examples(readme: str) -> list[str]:
     return examples
 
 
+def _fenced_blocks(readme: str, language: str) -> list[str]:
+    return re.findall(rf"```{language}\n(.*?)\n```", readme, flags=re.DOTALL)
+
+
 def test_branch_guard_allows_main_push_ci_after_merge():
     result = _run_branch_guard(event_name="push", ref_name="main")
 
@@ -83,6 +88,9 @@ def test_readme_documents_local_production_commands():
         "OPENAI_BASE_URL=https://api.openai.com/v1",
         "OPENAI_MODEL=gpt-5.4-mini",
         "OpenAI-compatible",
+        "Responses API structured-output parse behavior",
+        "verify third-party provider retention behavior for `store=false`",
+        "old names are ignored",
         "stdio",
         "Avoid running multiple ingests concurrently",
         '"option_id":"sqlite"',
@@ -90,6 +98,31 @@ def test_readme_documents_local_production_commands():
         '"features"',
     ):
         assert expected in readme
+
+    dotenv_blocks = _fenced_blocks(readme, "dotenv")
+    assert dotenv_blocks == [
+        "\n".join(
+            (
+                "DECISION_MEMORY_DB=~/.local/share/decision-memory/decision-memory.db",
+                "OPENAI_KEY=",
+                "OPENAI_BASE_URL=https://api.openai.com/v1",
+                "OPENAI_MODEL=gpt-5.4-mini",
+            )
+        )
+    ]
+
+    legacy_env_names = ("OPENAI_API_KEY", "DECISION_MEMORY_OPENAI_MODEL")
+    migration_note_match = re.search(r"\*\*Migration note:\*\* (?P<note>.*)", readme)
+    assert migration_note_match
+    migration_note = migration_note_match.group("note")
+    for legacy_name in legacy_env_names:
+        assert legacy_name in migration_note
+        assert legacy_name not in readme.replace(migration_note_match.group(0), "")
+
+    setup_snippets = _fenced_blocks(readme, "bash") + dotenv_blocks
+    for snippet in setup_snippets:
+        for legacy_name in legacy_env_names:
+            assert legacy_name not in snippet
 
     options_examples = _options_json_examples(readme)
     assert options_examples
