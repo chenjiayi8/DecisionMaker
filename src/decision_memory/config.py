@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import getpass
 import os
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
 
 from . import db
 
 APP_NAME = "decision-memory"
+OPENAI_KEY_ENV = "OPENAI_KEY"
+OPENAI_BASE_URL_ENV = "OPENAI_BASE_URL"
+OPENAI_MODEL_ENV = "OPENAI_MODEL"
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_OPENAI_MODEL = "gpt-5.4-mini"
 CONFIGURATION_REQUIRED_MESSAGE = (
     "Decision Memory is not configured. Run: decision-memory setup-local"
 )
@@ -15,7 +21,13 @@ DATABASE_MISSING_MESSAGE = (
     "Decision Memory database was not found. Run: decision-memory setup-local"
 )
 PROJECT_ENV_FALLBACK_KEYS = frozenset(
-    {"OPENAI_API_KEY", "DECISION_MEMORY_OPENAI_MODEL"}
+    {OPENAI_KEY_ENV, OPENAI_BASE_URL_ENV, OPENAI_MODEL_ENV}
+)
+KNOWN_ENV_KEYS = (
+    "DECISION_MEMORY_DB",
+    OPENAI_KEY_ENV,
+    OPENAI_BASE_URL_ENV,
+    OPENAI_MODEL_ENV,
 )
 
 
@@ -130,6 +142,48 @@ def _path_from_values(values: Mapping[str, str]) -> Path | None:
     return None
 
 
+def _default_env_values(db_path: Path) -> dict[str, str]:
+    return {
+        "DECISION_MEMORY_DB": str(db_path),
+        OPENAI_KEY_ENV: "",
+        OPENAI_BASE_URL_ENV: DEFAULT_OPENAI_BASE_URL,
+        OPENAI_MODEL_ENV: DEFAULT_OPENAI_MODEL,
+    }
+
+
+def _merged_env_values(existing: Mapping[str, str], defaults: Mapping[str, str]) -> dict[str, str]:
+    merged = dict(existing)
+    for key, value in defaults.items():
+        if not merged.get(key):
+            merged[key] = value
+    return merged
+
+
+def _serialize_env(values: Mapping[str, str]) -> str:
+    lines: list[str] = []
+    emitted: set[str] = set()
+    for key in KNOWN_ENV_KEYS:
+        if key in values:
+            lines.append(f"{key}={values[key]}")
+            emitted.add(key)
+    for key, value in values.items():
+        if key not in emitted:
+            lines.append(f"{key}={value}")
+    return "\n".join(lines) + "\n"
+
+
+def _write_env_file(env_path: Path, values: Mapping[str, str]) -> None:
+    env_path.write_text(_serialize_env(values), encoding="utf-8")
+
+
+def mask_secret(value: str) -> str:
+    if not value:
+        return ""
+    if len(value) <= 8:
+        return "*" * len(value)
+    return f"{value[:3]}...{value[-4:]}"
+
+
 def resolve_db_path(db_path: str | Path | None = None, must_exist: bool = False) -> Path:
     if db_path is not None:
         resolved = _expand_path(db_path)
@@ -152,25 +206,61 @@ def _chmod_best_effort(path: Path, mode: int) -> None:
         pass
 
 
-def _default_env_content(db_path: Path) -> str:
-    return (
-        f"DECISION_MEMORY_DB={db_path}\n"
-        "DECISION_MEMORY_OPENAI_MODEL=gpt-5.4-mini\n"
-        "# OPENAI_API_KEY=\n"
-    )
+def _prompt_env_values(
+    values: Mapping[str, str],
+    input_func: Callable[[str], str],
+    secret_input_func: Callable[[str], str],
+) -> dict[str, str]:
+    updated = dict(values)
+
+    db_prompt = f"DECISION_MEMORY_DB [{updated['DECISION_MEMORY_DB']}]: "
+    db_value = input_func(db_prompt).strip()
+    if db_value:
+        updated["DECISION_MEMORY_DB"] = db_value
+
+    current_key = updated.get(OPENAI_KEY_ENV, "")
+    key_label = mask_secret(current_key) if current_key else "blank"
+    key_prompt = f"{OPENAI_KEY_ENV} [current: {key_label}; Enter to keep]: "
+    try:
+        key_value = secret_input_func(key_prompt).strip()
+    except (EOFError, OSError):
+        key_value = input_func(key_prompt).strip()
+    if key_value:
+        updated[OPENAI_KEY_ENV] = key_value
+
+    base_url_prompt = f"{OPENAI_BASE_URL_ENV} [{updated[OPENAI_BASE_URL_ENV]}]: "
+    base_url = input_func(base_url_prompt).strip()
+    if base_url:
+        updated[OPENAI_BASE_URL_ENV] = base_url
+
+    model_prompt = f"{OPENAI_MODEL_ENV} [{updated[OPENAI_MODEL_ENV]}]: "
+    model = input_func(model_prompt).strip()
+    if model:
+        updated[OPENAI_MODEL_ENV] = model
+
+    return updated
 
 
-def setup_local() -> LocalSetupResult:
+def setup_local(
+    interactive: bool = True,
+    input_func: Callable[[str], str] = input,
+    secret_input_func: Callable[[str], str] = getpass.getpass,
+) -> LocalSetupResult:
     directory = app_dir()
     directory.mkdir(parents=True, exist_ok=True)
     _chmod_best_effort(directory, 0o700)
 
     env_path = app_env_path()
-    if not env_path.exists():
-        env_path.write_text(_default_env_content(default_db_path()), encoding="utf-8")
+    existing_values = load_dotenv_file(env_path)
+    defaults = _default_env_values(default_db_path())
+    env_values = _merged_env_values(existing_values, defaults)
+
+    if interactive:
+        env_values = _prompt_env_values(env_values, input_func, secret_input_func)
+
+    _write_env_file(env_path, env_values)
     _chmod_best_effort(env_path, 0o600)
 
-    env_values = load_dotenv_file(env_path)
     resolved_db_path = _path_from_values(env_values) or default_db_path()
     schema_version = db.initialize_database(resolved_db_path)
     _chmod_best_effort(resolved_db_path, 0o600)
