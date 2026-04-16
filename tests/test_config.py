@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from decision_memory import db
+from decision_memory import config, db
 from decision_memory.config import (
     DEFAULT_OPENAI_BASE_URL,
     DEFAULT_OPENAI_MODEL,
@@ -179,6 +179,26 @@ def test_setup_local_non_interactive_adds_missing_known_keys(
     )
 
 
+def test_setup_local_non_interactive_writes_env_file_with_private_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    opened_modes: list[int] = []
+    original_open = config.os.open
+
+    def _recording_open(path: str | bytes, flags: int, mode: int = 0o777) -> int:
+        opened_modes.append(mode)
+        return original_open(path, flags, mode)
+
+    monkeypatch.setattr(config.os, "open", _recording_open)
+
+    result = setup_local(interactive=False)
+
+    assert opened_modes == [0o600]
+    assert result.env_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_resolve_db_path_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("DECISION_MEMORY_DB", str(tmp_path / "process.db"))
@@ -279,6 +299,49 @@ def test_load_environment_reads_app_env_before_allowed_project_env(
     assert os.environ["APP_ONLY"] == "yes"
     assert "PROJECT_ONLY" not in os.environ
     assert os.environ["SHARED"] == "app"
+
+
+def test_load_environment_project_key_fills_blank_generated_app_key(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    setup_local(interactive=False)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("OPENAI_KEY=project-key\n", encoding="utf-8")
+    monkeypatch.delenv("OPENAI_KEY", raising=False)
+    monkeypatch.chdir(project)
+
+    loaded = load_environment()
+
+    assert loaded["project"] == {"OPENAI_KEY": "project-key"}
+    assert os.environ["OPENAI_KEY"] == "project-key"
+
+
+def test_load_environment_project_key_does_not_override_nonblank_app_key(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    setup_local(interactive=False)
+    app_env_path().write_text(
+        f"DECISION_MEMORY_DB={default_db_path()}\n"
+        "OPENAI_KEY=app-key\n"
+        f"OPENAI_BASE_URL={DEFAULT_OPENAI_BASE_URL}\n"
+        f"OPENAI_MODEL={DEFAULT_OPENAI_MODEL}\n",
+        encoding="utf-8",
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("OPENAI_KEY=project-key\n", encoding="utf-8")
+    monkeypatch.delenv("OPENAI_KEY", raising=False)
+    monkeypatch.chdir(project)
+
+    loaded = load_environment()
+
+    assert loaded["project"] == {"OPENAI_KEY": "project-key"}
+    assert os.environ["OPENAI_KEY"] == "app-key"
 
 
 def test_load_environment_preserves_process_db_as_explicit_session_override(
