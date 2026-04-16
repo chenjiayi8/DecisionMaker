@@ -215,6 +215,30 @@ def test_cli_ingest_renders_tty_progress_to_stderr(monkeypatch, tmp_path, capsys
     assert captured.err == ""
 
 
+def test_cli_ingest_closes_partial_tty_progress_line_before_error_json(
+    monkeypatch, capsys
+):
+    assert main(["setup-local", "--non-interactive"]) == 0
+    capsys.readouterr()
+    progress_stream = _TTYBuffer()
+    monkeypatch.setattr(cli.sys, "stderr", progress_stream)
+
+    def _fail_after_progress(*args, progress_callback=None, **kwargs):
+        assert progress_callback is not None
+        progress_callback(1, 2)
+        raise db.ValidationError("ingest failed")
+
+    monkeypatch.setattr(cli, "ingest_sessions", _fail_after_progress)
+
+    assert main(["ingest"]) == 2
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+    assert payload == {"error_code": "invalid_input", "message": "ingest failed"}
+    assert progress_stream.getvalue().endswith("\n")
+    assert captured.err == ""
+
+
 def test_cli_progress_callback_swallow_stream_rendering_failures():
     class _WriteFailingTTY:
         def isatty(self) -> bool:

@@ -55,17 +55,47 @@ def _render_progress_bar(
     stream.flush()
 
 
-def _progress_callback_for_stream(stream: TextIO) -> ProgressCallback | None:
+class _ProgressReporter:
+    def __init__(self, stream: TextIO):
+        self._stream = stream
+        self._active_line = False
+
+    def update(self, current: int, total: int) -> None:
+        if total <= 0:
+            return
+        bounded_current = min(max(current, 0), total)
+        self._active_line = True
+        try:
+            _render_progress_bar(current, total, stream=self._stream)
+        except (OSError, ValueError):
+            return
+        self._active_line = bounded_current < total
+
+    def finish(self) -> None:
+        if not self._active_line:
+            return
+        try:
+            self._stream.write("\n")
+            self._stream.flush()
+        except (OSError, ValueError):
+            return
+        finally:
+            self._active_line = False
+
+
+def _progress_reporter_for_stream(stream: TextIO) -> _ProgressReporter | None:
     if not stream.isatty():
         return None
 
-    def update(current: int, total: int) -> None:
-        try:
-            _render_progress_bar(current, total, stream=stream)
-        except (OSError, ValueError):
-            return
+    return _ProgressReporter(stream)
 
-    return update
+
+def _progress_callback_for_stream(stream: TextIO) -> ProgressCallback | None:
+    reporter = _progress_reporter_for_stream(stream)
+    if reporter is None:
+        return None
+
+    return reporter.update
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -118,13 +148,19 @@ def run_command(args: argparse.Namespace) -> dict:
     if args.command == "ingest":
         db_path = config.resolve_db_path(args.db, must_exist=False)
         claude_dir, codex_dir = _resolve_cli_session_dirs(args)
-        progress_callback = _progress_callback_for_stream(sys.stderr)
-        return ingest_sessions(
-            db_path,
-            claude_dir=claude_dir,
-            codex_dir=codex_dir,
-            progress_callback=progress_callback,
-        )
+        progress_reporter = _progress_reporter_for_stream(sys.stderr)
+        try:
+            return ingest_sessions(
+                db_path,
+                claude_dir=claude_dir,
+                codex_dir=codex_dir,
+                progress_callback=(
+                    progress_reporter.update if progress_reporter is not None else None
+                ),
+            )
+        finally:
+            if progress_reporter is not None:
+                progress_reporter.finish()
     if args.command == "search-claims":
         db_path = config.resolve_db_path(args.db, must_exist=True)
         return search_claims(db_path, args.query, args.limit)
