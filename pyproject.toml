@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
+decision-memory = "decision_memory.cli:main"
 decision-memory-mcp = "decision_memory.mcp_stdio:main"
 
 [project.optional-dependencies]
