@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
+
+from decision_memory.service import parse_options_json
 
 WORKFLOW = Path(".github/workflows/ci.yml")
 README = Path("README.md")
@@ -40,6 +43,19 @@ def _run_branch_guard(*, event_name: str, ref_name: str, head_ref: str = "") -> 
     )
 
 
+def _options_json_examples(readme: str) -> list[str]:
+    examples: list[str] = []
+    for line in readme.splitlines():
+        if "--options-json" not in line:
+            continue
+        tokens = shlex.split(line)
+        if "--options-json" not in tokens:
+            continue
+        option_index = tokens.index("--options-json")
+        examples.append(tokens[option_index + 1])
+    return examples
+
+
 def test_branch_guard_allows_main_push_ci_after_merge():
     result = _run_branch_guard(event_name="push", ref_name="main")
 
@@ -64,5 +80,14 @@ def test_readme_documents_local_production_commands():
         "~/.local/share/decision-memory/.env",
         "stdio",
         "Avoid running multiple ingests concurrently",
+        '"option_id":"sqlite"',
+        '"label":"SQLite"',
+        '"features"',
     ):
         assert expected in readme
+
+    options_examples = _options_json_examples(readme)
+    assert options_examples
+    for options_json in options_examples:
+        parsed_options = parse_options_json(options_json)
+        assert parsed_options
