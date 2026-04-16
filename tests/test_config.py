@@ -199,6 +199,51 @@ def test_setup_local_non_interactive_writes_env_file_with_private_mode(
     assert result.env_path.stat().st_mode & 0o777 == 0o600
 
 
+def test_setup_local_chmods_existing_env_file_before_writing_secret(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    env_path = tmp_path / "xdg" / "decision-memory" / ".env"
+    env_path.parent.mkdir(parents=True)
+    env_path.write_text(
+        f"DECISION_MEMORY_DB={tmp_path / 'custom.db'}\nOPENAI_KEY=existing-key\n",
+        encoding="utf-8",
+    )
+    env_path.chmod(0o644)
+    observed_write_modes: list[int] = []
+    original_fdopen = config.os.fdopen
+
+    class _AssertingFile:
+        def __init__(self, file):
+            self._file = file
+
+        def __enter__(self):
+            self._file.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._file.__exit__(*args)
+
+        def __getattr__(self, name):
+            return getattr(self._file, name)
+
+        def write(self, data: str) -> int:
+            observed_write_modes.append(env_path.stat().st_mode & 0o777)
+            assert "OPENAI_KEY=existing-key" in data
+            return self._file.write(data)
+
+    def _asserting_fdopen(fd: int, *args, **kwargs):
+        return _AssertingFile(original_fdopen(fd, *args, **kwargs))
+
+    monkeypatch.setattr(config.os, "fdopen", _asserting_fdopen)
+
+    result = setup_local(interactive=False)
+
+    assert observed_write_modes == [0o600]
+    assert result.env_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_resolve_db_path_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("DECISION_MEMORY_DB", str(tmp_path / "process.db"))

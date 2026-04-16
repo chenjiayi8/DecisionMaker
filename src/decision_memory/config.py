@@ -176,7 +176,13 @@ def _serialize_env(values: Mapping[str, str]) -> str:
 def _write_env_file(env_path: Path, values: Mapping[str, str]) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     fd = os.open(env_path, flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as file:
+    try:
+        os.fchmod(fd, 0o600)
+        file = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with file:
         file.write(_serialize_env(values))
 
 
