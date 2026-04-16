@@ -126,7 +126,8 @@ def load_environment() -> dict[str, dict[str, str]]:
             if key in PROJECT_ENV_FALLBACK_KEYS
         }
         for key, value in loaded["project"].items():
-            if key not in os.environ:
+            current_value = os.environ.get(key)
+            if current_value is None or current_value.strip() == "":
                 os.environ[key] = value
     return loaded
 
@@ -173,7 +174,10 @@ def _serialize_env(values: Mapping[str, str]) -> str:
 
 
 def _write_env_file(env_path: Path, values: Mapping[str, str]) -> None:
-    env_path.write_text(_serialize_env(values), encoding="utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(env_path, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        file.write(_serialize_env(values))
 
 
 def mask_secret(value: str) -> str:
