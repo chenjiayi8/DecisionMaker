@@ -9,7 +9,7 @@ Local, evidence-backed decision memory for Claude/Codex sessions. It discovers l
 - Normalize transcripts, extract conservative claims, and persist sources, claims, and evidence in SQLite with deterministic IDs.
 - Resolve option queries with grounded evidence references through CLI and MCP tool wrappers.
 - Keep production data local after ingestion: the database is private to this machine unless you copy or sync it elsewhere. Evidence snippets are stored in the local/private DB; the extractor redacts common secrets and email addresses, but session logs can still contain sensitive context.
-- `decision-memory ingest` sends redacted dialogue windows to the OpenAI API with `store=false`. Redaction is best-effort; do not ingest transcripts that cannot be sent to OpenAI.
+- `decision-memory ingest` sends redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. Redaction is best-effort; do not ingest transcripts that cannot be sent to that endpoint.
 - `search-claims`, `inspect-claim`, `delegate-query`, `explain-choice`, and MCP reads use only local SQLite after ingestion and do not call OpenAI.
 
 ## Local Production Install
@@ -28,21 +28,28 @@ python -m venv .venv
 python -m pip install .
 ```
 
-Initialize the single-machine production folder and database:
+Initialize the single-machine production folder, database, and LLM provider settings:
 
 ```bash
 decision-memory setup-local
 ```
 
-By default this creates `~/.local/share/decision-memory/.env` and `~/.local/share/decision-memory/decision-memory.db` with permissions tightened where the OS allows it. The generated `.env` content is equivalent to:
+`decision-memory setup-local` is interactive by default. Press Enter to accept the default production paths and OpenAI-compatible provider values, or type custom provider values when prompted. By default it creates `~/.local/share/decision-memory/.env` and `~/.local/share/decision-memory/decision-memory.db` with permissions tightened where the OS allows it. The generated `.env` content is equivalent to:
 
 ```dotenv
 DECISION_MEMORY_DB=~/.local/share/decision-memory/decision-memory.db
-DECISION_MEMORY_OPENAI_MODEL=gpt-5.4-mini
-# OPENAI_API_KEY=
+OPENAI_KEY=
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-5.4-mini
 ```
 
-`OPENAI_API_KEY` is required only for `decision-memory ingest`, which sends best-effort redacted dialogue windows to OpenAI with `store=false`. Do not ingest transcripts that cannot be sent to OpenAI. Query commands and MCP reads use the existing SQLite data without calling OpenAI after ingestion.
+`OPENAI_KEY` is required only for `decision-memory ingest`. Ingest sends best-effort redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. The base URL defaults to OpenAI's API endpoint and can be changed to another OpenAI-compatible `/v1` endpoint. Do not ingest transcripts that cannot be sent to the configured endpoint. Query commands and MCP reads use the existing SQLite data without calling the provider after ingestion.
+
+For CI, scripts, or manual `.env` editing, create the same production files without prompts:
+
+```bash
+decision-memory setup-local --non-interactive
+```
 
 ## CLI Usage After Setup
 
