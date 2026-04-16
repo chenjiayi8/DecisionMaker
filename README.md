@@ -9,7 +9,7 @@ Local, evidence-backed decision memory for Claude/Codex sessions. It discovers l
 - Normalize transcripts, extract conservative claims, and persist sources, claims, and evidence in SQLite with deterministic IDs.
 - Resolve option queries with grounded evidence references through CLI and MCP tool wrappers.
 - Keep production data local after ingestion: the database is private to this machine unless you copy or sync it elsewhere. Evidence snippets are stored in the local/private DB; the extractor redacts common secrets and email addresses, but session logs can still contain sensitive context.
-- `decision-memory ingest` sends redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. Redaction is best-effort; do not ingest transcripts that cannot be sent to that endpoint.
+- `decision-memory ingest` sends redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. The endpoint must support the OpenAI Responses API structured-output parse behavior used by this project. Redaction is best-effort; do not ingest transcripts that cannot be sent to that endpoint.
 - `search-claims`, `inspect-claim`, `delegate-query`, `explain-choice`, and MCP reads use only local SQLite after ingestion and do not call OpenAI.
 
 ## Local Production Install
@@ -43,7 +43,9 @@ OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-5.4-mini
 ```
 
-`OPENAI_KEY` is required only for `decision-memory ingest`. Ingest sends best-effort redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. The base URL defaults to OpenAI's API endpoint and can be changed to another OpenAI-compatible `/v1` endpoint. Do not ingest transcripts that cannot be sent to the configured endpoint. Query commands and MCP reads use the existing SQLite data without calling the provider after ingestion.
+`OPENAI_KEY` is required only for `decision-memory ingest`. Ingest sends best-effort redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. The base URL defaults to OpenAI's API endpoint and can be changed to another OpenAI-compatible `/v1` endpoint, but custom endpoints must support the OpenAI Responses API structured-output parse behavior used by this project. Users should verify third-party provider retention behavior for `store=false` before ingesting sensitive transcripts. Do not ingest transcripts that cannot be sent to the configured endpoint. Query commands and MCP reads use the existing SQLite data without calling the provider after ingestion.
+
+**Migration note:** Existing installs that use `OPENAI_API_KEY` or `DECISION_MEMORY_OPENAI_MODEL` must rerun `decision-memory setup-local` or rename them to `OPENAI_KEY` / `OPENAI_MODEL`; old names are ignored.
 
 For CI, scripts, or manual `.env` editing, create the same production files without prompts:
 
