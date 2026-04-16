@@ -35,6 +35,9 @@ def _isolated_cli_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
     for key in (
         "DECISION_MEMORY_DB",
+        "OPENAI_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
         "DECISION_MEMORY_OPENAI_MODEL",
         "OPENAI_API_KEY",
     ):
@@ -42,7 +45,7 @@ def _isolated_cli_environment(monkeypatch, tmp_path):
 
 
 def test_cli_setup_local_creates_configured_database(capsys):
-    assert main(["setup-local"]) == 0
+    assert main(["setup-local", "--non-interactive"]) == 0
 
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert Path(payload["app_dir"]) == config.app_dir()
@@ -51,12 +54,57 @@ def test_cli_setup_local_creates_configured_database(capsys):
     assert payload["schema_version"] == db.SCHEMA_VERSION
     assert config.app_env_path().exists()
     assert config.default_db_path().exists()
+    assert config.app_env_path().read_text(encoding="utf-8") == (
+        f"DECISION_MEMORY_DB={config.default_db_path()}\n"
+        "OPENAI_KEY=\n"
+        "OPENAI_BASE_URL=https://api.openai.com/v1\n"
+        "OPENAI_MODEL=gpt-5.4-mini\n"
+    )
+
+
+def test_cli_setup_local_defaults_to_interactive(monkeypatch, capsys):
+    prompts = []
+    values = iter(["", "https://custom.example/v1", "custom-model"])
+    original_setup_local = config.setup_local
+    received_interactive = []
+
+    def fake_input(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(values)
+
+    def fake_secret(prompt: str) -> str:
+        prompts.append(prompt)
+        return "interactive-key"
+
+    def setup_local_with_prompt_spies(interactive: bool = True):
+        received_interactive.append(interactive)
+        return original_setup_local(
+            interactive=interactive,
+            input_func=fake_input,
+            secret_input_func=fake_secret,
+        )
+
+    monkeypatch.setattr(config, "setup_local", setup_local_with_prompt_spies)
+
+    assert main(["setup-local"]) == 0
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert received_interactive == [True]
+    assert Path(payload["db_path"]) == config.default_db_path()
+    assert config.app_env_path().read_text(encoding="utf-8") == (
+        f"DECISION_MEMORY_DB={config.default_db_path()}\n"
+        "OPENAI_KEY=interactive-key\n"
+        "OPENAI_BASE_URL=https://custom.example/v1\n"
+        "OPENAI_MODEL=custom-model\n"
+    )
+    assert any("DECISION_MEMORY_DB" in prompt for prompt in prompts)
+    assert any("OPENAI_KEY" in prompt for prompt in prompts)
 
 
 def test_cli_search_uses_configured_database_when_db_omitted(
     memory_extractor, capsys
 ):
-    assert main(["setup-local"]) == 0
+    assert main(["setup-local", "--non-interactive"]) == 0
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     fixtures_dir = Path(__file__).parent / "fixtures"
     ingest_sessions(
@@ -80,7 +128,7 @@ def test_cli_ignores_non_file_project_env_for_setup_and_explicit_db(
     (project_dir / ".env").mkdir()
     monkeypatch.chdir(project_dir)
 
-    assert main(["setup-local"]) == 0
+    assert main(["setup-local", "--non-interactive"]) == 0
     capsys.readouterr()
 
     assert main(["search-claims", "--db", str(populated_db), "--query", "sqlite"]) == 0
@@ -90,7 +138,7 @@ def test_cli_ignores_non_file_project_env_for_setup_and_explicit_db(
 
 
 def test_cli_explicit_db_overrides_configured_database(populated_db, capsys):
-    assert main(["setup-local"]) == 0
+    assert main(["setup-local", "--non-interactive"]) == 0
     capsys.readouterr()
 
     assert main(["search-claims", "--db", str(populated_db), "--query", "sqlite"]) == 0
@@ -128,12 +176,13 @@ def test_cli_project_env_db_does_not_configure_omitted_init_db(
 
 
 def test_cli_ingest_uses_app_env_openai_key_and_db(monkeypatch, capsys):
-    assert main(["setup-local"]) == 0
+    assert main(["setup-local", "--non-interactive"]) == 0
     setup_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     config.app_env_path().write_text(
         f"DECISION_MEMORY_DB={setup_payload['db_path']}\n"
-        "OPENAI_API_KEY=app-env-key\n"
-        "DECISION_MEMORY_OPENAI_MODEL=app-env-model\n",
+        "OPENAI_KEY=app-env-key\n"
+        "OPENAI_BASE_URL=https://app.example/v1\n"
+        "OPENAI_MODEL=app-env-model\n",
         encoding="utf-8",
     )
     fixtures_dir = Path(__file__).parent / "fixtures"
@@ -162,7 +211,10 @@ def test_cli_ingest_uses_app_env_openai_key_and_db(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert payload["sources"] == 2
     assert config.default_db_path().exists()
-    assert created_clients == [{"api_key": "app-env-key"}, {"api_key": "app-env-key"}]
+    assert created_clients == [
+        {"api_key": "app-env-key", "base_url": "https://app.example/v1"},
+        {"api_key": "app-env-key", "base_url": "https://app.example/v1"},
+    ]
     assert seen_models
     assert set(seen_models) == {"app-env-model"}
 
@@ -170,7 +222,7 @@ def test_cli_ingest_uses_app_env_openai_key_and_db(monkeypatch, capsys):
 def test_cli_ingest_uses_project_openai_env_with_app_configured_db(
     tmp_path, monkeypatch, capsys
 ):
-    assert main(["setup-local"]) == 0
+    assert main(["setup-local", "--non-interactive"]) == 0
     setup_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     config.app_env_path().write_text(
         f"DECISION_MEMORY_DB={setup_payload['db_path']}\n",
@@ -182,8 +234,9 @@ def test_cli_ingest_uses_project_openai_env_with_app_configured_db(
     project_db = project_dir / "project-selected.db"
     (project_dir / ".env").write_text(
         f"DECISION_MEMORY_DB={project_db}\n"
-        "OPENAI_API_KEY=project-env-key\n"
-        "DECISION_MEMORY_OPENAI_MODEL=project-env-model\n",
+        "OPENAI_KEY=project-env-key\n"
+        "OPENAI_BASE_URL=https://project.example/v1\n"
+        "OPENAI_MODEL=project-env-model\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(nested_dir)
@@ -215,8 +268,8 @@ def test_cli_ingest_uses_project_openai_env_with_app_configured_db(
     assert config.default_db_path().exists()
     assert not project_db.exists()
     assert created_clients == [
-        {"api_key": "project-env-key"},
-        {"api_key": "project-env-key"},
+        {"api_key": "project-env-key", "base_url": "https://project.example/v1"},
+        {"api_key": "project-env-key", "base_url": "https://project.example/v1"},
     ]
     assert seen_models
     assert set(seen_models) == {"project-env-model"}
@@ -256,7 +309,7 @@ def test_cli_invalid_input_and_missing_evidence_exit_codes(db_path, capsys):
 
 
 def test_cli_ingest_requires_openai_configuration(db_path, tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
     fixtures_dir = Path(__file__).parent / "fixtures"
 
@@ -277,18 +330,21 @@ def test_cli_ingest_requires_openai_configuration(db_path, tmp_path, monkeypatch
 
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert payload["error_code"] == "invalid_input"
-    assert "OPENAI_API_KEY" in payload["message"]
+    assert "OPENAI_KEY" in payload["message"]
+    assert "setup-local" in payload["message"]
 
 
 def test_cli_ingest_loads_project_dotenv(db_path, tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("DECISION_MEMORY_OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
     project_dir = tmp_path / "project"
     nested_dir = project_dir / "nested" / "work"
     nested_dir.mkdir(parents=True)
     (project_dir / ".env").write_text(
-        'OPENAI_API_KEY="dotenv-key" # local dev key\n'
-        "DECISION_MEMORY_OPENAI_MODEL='dotenv-model' # local model\n"
+        'OPENAI_KEY="dotenv-key" # local dev key\n'
+        "OPENAI_BASE_URL='https://dotenv.example/v1' # local base URL\n"
+        "OPENAI_MODEL='dotenv-model' # local model\n"
     )
     monkeypatch.chdir(nested_dir)
     fixtures_dir = Path(__file__).parent / "fixtures"
@@ -318,7 +374,10 @@ def test_cli_ingest_loads_project_dotenv(db_path, tmp_path, monkeypatch, capsys)
 
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert payload["sources"] == 2
-    assert created_clients == [{"api_key": "dotenv-key"}, {"api_key": "dotenv-key"}]
+    assert created_clients == [
+        {"api_key": "dotenv-key", "base_url": "https://dotenv.example/v1"},
+        {"api_key": "dotenv-key", "base_url": "https://dotenv.example/v1"},
+    ]
     assert seen_models
     assert set(seen_models) == {"dotenv-model"}
 
@@ -326,12 +385,15 @@ def test_cli_ingest_loads_project_dotenv(db_path, tmp_path, monkeypatch, capsys)
 def test_cli_ingest_preserves_exported_environment_over_dotenv(
     db_path, tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setenv("OPENAI_API_KEY", "exported-key")
-    monkeypatch.delenv("DECISION_MEMORY_OPENAI_MODEL", raising=False)
+    monkeypatch.setenv("OPENAI_KEY", "exported-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://exported.example/v1")
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
     project_dir = tmp_path / "project"
     project_dir.mkdir()
     (project_dir / ".env").write_text(
-        "OPENAI_API_KEY=dotenv-key\nDECISION_MEMORY_OPENAI_MODEL=dotenv-model\n"
+        "OPENAI_KEY=dotenv-key\n"
+        "OPENAI_BASE_URL=https://dotenv.example/v1\n"
+        "OPENAI_MODEL=dotenv-model\n"
     )
     monkeypatch.chdir(project_dir)
     fixtures_dir = Path(__file__).parent / "fixtures"
@@ -361,6 +423,9 @@ def test_cli_ingest_preserves_exported_environment_over_dotenv(
 
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert payload["sources"] == 2
-    assert created_clients == [{"api_key": "exported-key"}, {"api_key": "exported-key"}]
+    assert created_clients == [
+        {"api_key": "exported-key", "base_url": "https://exported.example/v1"},
+        {"api_key": "exported-key", "base_url": "https://exported.example/v1"},
+    ]
     assert seen_models
     assert set(seen_models) == {"dotenv-model"}

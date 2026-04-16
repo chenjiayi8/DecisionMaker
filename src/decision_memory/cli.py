@@ -18,7 +18,8 @@ from .service import (
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="decision-memory")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("setup-local")
+    setup_local = subparsers.add_parser("setup-local")
+    setup_local.add_argument("--non-interactive", action="store_true")
     init_db = subparsers.add_parser("init-db")
     init_db.add_argument("--db")
     discover = subparsers.add_parser("discover-sessions")
@@ -48,7 +49,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def run_command(args: argparse.Namespace) -> dict:
     if args.command == "setup-local":
-        result = config.setup_local()
+        result = config.setup_local(interactive=not args.non_interactive)
         return {
             "app_dir": str(result.app_dir),
             "env_path": str(result.env_path),
