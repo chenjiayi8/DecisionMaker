@@ -1,16 +1,90 @@
 # Decision Memory MCP
 
-Local, evidence-backed decision memory for Claude/Codex sessions.
+Local, evidence-backed decision memory for Claude/Codex sessions. It discovers local session transcripts, extracts conservative design claims with evidence snippets, stores them in SQLite, and exposes the same query-only memory through the `decision-memory` CLI and `decision-memory-mcp` stdio MCP server.
 
-## Capabilities (v1)
+## Capabilities And Privacy
 
-- Discover Claude and Codex session JSONL files
-- Derive stable project identity from `cwd` (git-root basename preferred)
-- Normalize transcripts and extract conservative claims
-- Persist sources/claims/evidence in SQLite with deterministic IDs
-- Resolve option queries with grounded evidence references
-- Expose shared logic through CLI and MCP tool wrappers
+- Discover Claude and Codex session JSONL files.
+- Derive stable project identity from `cwd` (git-root basename preferred).
+- Normalize transcripts, extract conservative claims, and persist sources, claims, and evidence in SQLite with deterministic IDs.
+- Resolve option queries with grounded evidence references through CLI and MCP tool wrappers.
+- Keep production data local: the database is private to this machine unless you copy or sync it elsewhere. Evidence snippets are stored in the local/private DB; the extractor redacts common secrets and email addresses, but session logs can still contain sensitive context.
 
-## Privacy
+## Local Production Install
 
-Decision Memory stores evidence snippets locally in SQLite. The extractor redacts common secrets and email addresses before persistence, but real session logs can still contain sensitive context; keep database files local and delete them when no longer needed.
+Recommended install with `pipx` from the repository checkout or a built package:
+
+```bash
+pipx install .
+```
+
+Fallback virtualenv install:
+
+```bash
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+```
+
+Initialize the single-machine production folder and database:
+
+```bash
+decision-memory setup-local
+```
+
+By default this creates `~/.local/share/decision-memory/.env` and `~/.local/share/decision-memory/decision-memory.db` with permissions tightened where the OS allows it. The generated `.env` content is equivalent to:
+
+```dotenv
+DECISION_MEMORY_DB=~/.local/share/decision-memory/decision-memory.db
+DECISION_MEMORY_OPENAI_MODEL=gpt-5.4-mini
+# OPENAI_API_KEY=
+```
+
+`OPENAI_API_KEY` is required only for `decision-memory ingest`; query commands and MCP reads use the existing SQLite data without calling OpenAI.
+
+## CLI Usage After Setup
+
+After `decision-memory setup-local`, commands read `DECISION_MEMORY_DB` from the app `.env`, so normal production use does not need `--db`:
+
+```bash
+decision-memory ingest
+decision-memory search-claims --query sqlite
+decision-memory inspect-claim --claim-id <claim-id>
+decision-memory delegate-query --question "Which storage should I use?" --options-json '["sqlite","postgres"]'
+decision-memory explain-choice --question "Why sqlite?" --options-json '["sqlite","postgres"]'
+```
+
+Use `--db /path/to/decision-memory.db` on CLI commands or `decision-memory-mcp --db /path/to/decision-memory.db` only when you intentionally want to override the configured production database.
+
+Avoid running multiple ingests concurrently. Multiple readers are fine, but concurrent ingest processes can duplicate expensive extraction work or contend on the same SQLite file.
+
+## MCP Usage
+
+Run MCP clients against the installed stdio command:
+
+```bash
+decision-memory-mcp
+```
+
+`stdio` means the MCP client launches a local process and talks to it over that process's stdin/stdout. There is no HTTP port, network listener, or shared server required.
+
+Example MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "decision-memory": {
+      "command": "decision-memory-mcp"
+    }
+  }
+}
+```
+
+Current query-only MCP tools:
+
+- `search_claims_tool(query, limit=20)`
+- `inspect_claim_tool(claim_id)`
+- `delegate_query_tool(question, options_json)`
+- `explain_choice_tool(question, options_json)`
+
+Multiple MCP clients can each launch their own `stdio` process with `decision-memory-mcp`; those processes share the same configured SQLite DB when they read the same `~/.local/share/decision-memory/.env`.

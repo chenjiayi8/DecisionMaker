@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 WORKFLOW = Path(".github/workflows/ci.yml")
+README = Path("README.md")
 
 
 def _extract_branch_guard_script() -> str:
@@ -49,3 +50,19 @@ def test_branch_guard_rejects_pull_request_from_main():
     result = _run_branch_guard(event_name="pull_request", ref_name="3/merge", head_ref="main")
 
     assert result.returncode != 0
+
+
+def test_readme_documents_local_production_commands():
+    readme = README.read_text(encoding="utf-8")
+
+    for expected in (
+        "pipx install",
+        "decision-memory setup-local",
+        "decision-memory search-claims --query sqlite",
+        "decision-memory ingest",
+        "decision-memory-mcp",
+        "~/.local/share/decision-memory/.env",
+        "stdio",
+        "Avoid running multiple ingests concurrently",
+    ):
+        assert expected in readme
