@@ -8,7 +8,7 @@ from typing import Iterable, Protocol
 
 from .models import EvidenceSpan, ExtractedClaim, ExtractedClaimBundle, SessionRecord
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
 ALLOWED_STATUSES = {"active", "superseded", "contradicted", "retracted"}
 ALLOWED_TRANSITIONS = {
@@ -153,6 +153,10 @@ def _migrate_to_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_to_v4(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sources_project_name ON sources(project_name)")
+
+
 def _get_schema_version(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
     if not row:
@@ -186,6 +190,10 @@ def init_db(db_path: str | Path) -> int:
             _migrate_to_v3(conn)
             _set_schema_version(conn, 3)
             version = 3
+        if version < 4:
+            _migrate_to_v4(conn)
+            _set_schema_version(conn, 4)
+            version = 4
         conn.commit()
         return version
 
@@ -219,6 +227,10 @@ def upgrade_database(conn: sqlite3.Connection, target_version: int | None = None
         _migrate_to_v3(conn)
         _set_schema_version(conn, 3)
         current = 3
+    if current < 4:
+        _migrate_to_v4(conn)
+        _set_schema_version(conn, 4)
+        current = 4
     conn.commit()
     return current
 
@@ -379,19 +391,38 @@ def link_claim_evidence(conn: sqlite3.Connection, claim_id: str, span_id: str, e
     conn.execute("INSERT OR IGNORE INTO claim_evidence(claim_id, span_id, evidence_role) VALUES (?, ?, ?)", (claim_id, span_id, evidence_role))
 
 
-def search_claims(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[dict]:
+def search_claims(conn: sqlite3.Connection, query: str, limit: int = 20, project: str | None = None) -> list[dict]:
     query = query.strip()
     if not query:
         raise ValidationError("query must not be empty")
     try:
         rows = conn.execute(
-            "SELECT c.claim_id, c.claim_type, c.normalized_statement, c.rationale_summary, c.status, c.confidence FROM claims_fts f JOIN claims c ON c.claim_id = f.claim_id WHERE claims_fts MATCH ? ORDER BY c.claim_id ASC LIMIT ?",
-            (query, limit),
+            """
+            SELECT c.claim_id, c.claim_type, c.normalized_statement, c.rationale_summary,
+                   c.status, c.confidence, s.project_name
+            FROM claims_fts f
+            JOIN claims c ON c.claim_id = f.claim_id
+            JOIN sources s ON s.source_id = c.source_id
+            WHERE claims_fts MATCH ?
+              AND (? IS NULL OR s.project_name = ?)
+            ORDER BY c.claim_id ASC
+            LIMIT ?
+            """,
+            (query, project, project, limit),
         ).fetchall()
     except sqlite3.OperationalError:
         rows = conn.execute(
-            "SELECT claim_id, claim_type, normalized_statement, rationale_summary, status, confidence FROM claims WHERE lower(normalized_statement) LIKE ? ORDER BY claim_id ASC LIMIT ?",
-            (f"%{query.lower()}%", limit),
+            """
+            SELECT c.claim_id, c.claim_type, c.normalized_statement, c.rationale_summary,
+                   c.status, c.confidence, s.project_name
+            FROM claims c
+            JOIN sources s ON s.source_id = c.source_id
+            WHERE lower(c.normalized_statement) LIKE ?
+              AND (? IS NULL OR s.project_name = ?)
+            ORDER BY c.claim_id ASC
+            LIMIT ?
+            """,
+            (f"%{query.lower()}%", project, project, limit),
         ).fetchall()
     return [dict(row) for row in rows]
 
