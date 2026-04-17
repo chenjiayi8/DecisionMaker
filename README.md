@@ -82,7 +82,7 @@ decision-memory discover-sessions
 local transcript stores do not flood the terminal; pass `--include-sessions`
 when you need the full per-session file details.
 
-When run in an interactive terminal, ingest shows a compact progress bar on stderr, for example `50/3000 [###---------------------------]`. The final stdout remains JSON so scripts and pipes can parse command results without filtering progress text.
+When run in an interactive terminal, ingest shows a compact progress bar on stderr, for example `50/3000 [###---------------------------]`. The final stdout remains compact JSON so scripts and pipes can parse command results without filtering progress text. By default, stdout includes `issue_count`, `issues_omitted`, and `log_path` instead of every issue string; pass `--include-issues` when you intentionally need the full issue list inline.
 
 Ingest uses up to 5 extraction workers by default. Session discovery, parsing, phase management, idempotency checks, SQLite writes, progress reporting, and final aggregation stay in the main process; only the LLM extraction requests run concurrently. A failed session extraction or persistence write is recorded as an issue and does not stop the overall ingest. Human-readable warnings are printed to stderr, and structured ingest events are appended to `~/.local/share/decision-memory/logs/ingest.jsonl`.
 

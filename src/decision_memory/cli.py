@@ -9,6 +9,7 @@ from typing import TextIO
 
 from . import config, db
 from .discovery import discover_session_files
+from .ingest_logging import default_ingest_log_path
 from .service import (
     delegate_query,
     discover_sessions,
@@ -173,6 +174,17 @@ def _warning_callback_for_stream(
     return warn
 
 
+def _summarize_ingest_cli_result(result: dict, *, include_issues: bool = False) -> dict:
+    issues = result.get("issues") or []
+    payload = dict(result)
+    payload["issue_count"] = len(issues)
+    payload["log_path"] = str(default_ingest_log_path())
+    if not include_issues:
+        payload.pop("issues", None)
+        payload["issues_omitted"] = len(issues)
+    return payload
+
+
 def _count_by(conn: db.sqlite3.Connection, table: str, column: str) -> dict[str, int]:
     rows = conn.execute(
         f"""
@@ -275,6 +287,11 @@ def _parser() -> argparse.ArgumentParser:
         "--codex-dir",
         help="Codex sessions directory to ingest; defaults to ~/.codex/sessions",
     )
+    ingest.add_argument(
+        "--include-issues",
+        action="store_true",
+        help="include full issue strings in stdout instead of compact counts",
+    )
     status = subparsers.add_parser(
         "status",
         help="show database statistics for ingested sessions and claims",
@@ -372,7 +389,7 @@ def run_command(args: argparse.Namespace) -> dict:
         claude_dir, codex_dir = _resolve_cli_session_dirs(args)
         progress_reporter = _progress_reporter_for_stream(sys.stderr)
         try:
-            return ingest_sessions(
+            result = ingest_sessions(
                 db_path,
                 claude_dir=claude_dir,
                 codex_dir=codex_dir,
@@ -380,6 +397,10 @@ def run_command(args: argparse.Namespace) -> dict:
                     progress_reporter.update if progress_reporter is not None else None
                 ),
                 warning_callback=_warning_callback_for_stream(sys.stderr, progress_reporter),
+            )
+            return _summarize_ingest_cli_result(
+                result,
+                include_issues=args.include_issues,
             )
         finally:
             if progress_reporter is not None:
