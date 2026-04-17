@@ -301,6 +301,58 @@ class _FakeOutOfWindowClient:
     responses = _FakeOutOfWindowResponses()
 
 
+class _FakeLocalOrdinalResponses:
+    def parse(self, **kwargs):
+        class _Response:
+            output_parsed = ExtractedMemoryBatch(
+                memories=[
+                    ExtractedMemory(
+                        memory_type="decision",
+                        statement="Use raw_sql for exploratory AI queries.",
+                        proposal_summary="Use raw_sql for exploratory AI queries.",
+                        user_stance="accepted",
+                        refusal_reason=None,
+                        user_suggested_alternative=None,
+                        evidence_message_indices=[1, 2],
+                        confidence=0.88,
+                        noise_reason=None,
+                    )
+                ]
+            )
+
+        return _Response()
+
+
+class _FakeLocalOrdinalClient:
+    responses = _FakeLocalOrdinalResponses()
+
+
+class _FakeMixedInvalidResponses:
+    def parse(self, **kwargs):
+        class _Response:
+            output_parsed = ExtractedMemoryBatch(
+                memories=[
+                    ExtractedMemory(
+                        memory_type="decision",
+                        statement="Use raw_sql for exploratory AI queries.",
+                        proposal_summary="Use raw_sql for exploratory AI queries.",
+                        user_stance="accepted",
+                        refusal_reason=None,
+                        user_suggested_alternative=None,
+                        evidence_message_indices=[3, 4],
+                        confidence=0.88,
+                        noise_reason=None,
+                    )
+                ]
+            )
+
+        return _Response()
+
+
+class _FakeMixedInvalidClient:
+    responses = _FakeMixedInvalidResponses()
+
+
 class _FakeFailingResponses:
     def parse(self, **kwargs):
         raise RuntimeError("network unavailable")
@@ -339,7 +391,7 @@ def test_openai_extractor_uses_pydantic_parse_boundary():
     assert result.memories[0].statement == "Use raw_sql for exploratory AI queries."
 
 
-def test_openai_extractor_rejects_out_of_window_evidence_index():
+def test_openai_extractor_discards_unmappable_out_of_window_evidence_index():
     extractor = OpenAIExtractor(client=_FakeOutOfWindowClient(), model="gpt-5.4-mini")
     window = DialogueWindow(
         window_id="0-1",
@@ -351,8 +403,45 @@ def test_openai_extractor_rejects_out_of_window_evidence_index():
         ).messages,
     )
 
-    with pytest.raises(ValidationError, match="outside dialogue window"):
-        extractor.extract_window(window)
+    result = extractor.extract_window(window)
+
+    assert result.memories == []
+
+
+def test_openai_extractor_maps_one_based_local_evidence_indices():
+    extractor = OpenAIExtractor(client=_FakeLocalOrdinalClient(), model="gpt-5.4-mini")
+    messages = _transcript(
+        [
+            ("user", "How should we query ad hoc data?"),
+            ("assistant", "Use raw_sql for exploratory AI queries."),
+            ("user", "yes"),
+        ]
+    ).messages
+    for offset, message in enumerate(messages, start=318):
+        message.message_index = offset
+    window = DialogueWindow(window_id="318-319-320", messages=messages)
+
+    result = extractor.extract_window(window)
+
+    assert result.memories[0].evidence_message_indices == [318, 319]
+
+
+def test_openai_extractor_discards_partly_unmappable_local_evidence_indices():
+    extractor = OpenAIExtractor(client=_FakeMixedInvalidClient(), model="gpt-5.4-mini")
+    messages = _transcript(
+        [
+            ("user", "How should we query ad hoc data?"),
+            ("assistant", "Use raw_sql for exploratory AI queries."),
+            ("user", "yes"),
+        ]
+    ).messages
+    for offset, message in enumerate(messages, start=318):
+        message.message_index = offset
+    window = DialogueWindow(window_id="318-319-320", messages=messages)
+
+    result = extractor.extract_window(window)
+
+    assert result.memories == []
 
 
 def test_openai_extractor_wraps_parse_exception():

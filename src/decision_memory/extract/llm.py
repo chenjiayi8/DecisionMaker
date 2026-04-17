@@ -25,7 +25,8 @@ test logs, subagent status, or bare confirmations as memory. A bare confirmation
 such as yes/that works can only support the previous assistant proposal. If the
 user refuses a proposal, capture what was refused, why it was refused when stated,
 and what alternative the user suggested when stated. Every candidate must include
-message indices that directly support it and a confidence from 0.0 to 1.0.
+the absolute message indices shown in square brackets, not local ordinal positions,
+that directly support it and a confidence from 0.0 to 1.0.
 """
 
 
@@ -55,6 +56,40 @@ class ExtractedMemoryBatch(BaseModel):
 
 class MemoryExtractor(Protocol):
     def extract_window(self, window: DialogueWindow) -> ExtractedMemoryBatch: ...
+
+
+def _dedupe_indices(indices: list[int]) -> list[int]:
+    deduped: list[int] = []
+    seen: set[int] = set()
+    for index in indices:
+        if index in seen:
+            continue
+        deduped.append(index)
+        seen.add(index)
+    return deduped
+
+
+def _normalize_evidence_indices(
+    memory: ExtractedMemory,
+    window: DialogueWindow,
+) -> list[int] | None:
+    evidence_indices = list(memory.evidence_message_indices)
+    window_indices = {message.message_index for message in window.messages}
+    if all(index in window_indices for index in evidence_indices):
+        return _dedupe_indices(evidence_indices)
+
+    window_length = len(window.messages)
+    if all(1 <= index <= window_length for index in evidence_indices):
+        return _dedupe_indices(
+            [window.messages[index - 1].message_index for index in evidence_indices]
+        )
+
+    if all(0 <= index < window_length for index in evidence_indices):
+        return _dedupe_indices(
+            [window.messages[index].message_index for index in evidence_indices]
+        )
+
+    return None
 
 
 class OpenAIExtractor:
@@ -91,16 +126,15 @@ class OpenAIExtractor:
         parsed = response.output_parsed
         if parsed is None:
             raise ValidationError("OpenAI memory extraction returned no structured output")
-        window_message_indices = {message.message_index for message in window.messages}
+
+        memories: list[ExtractedMemory] = []
         for memory in parsed.memories:
-            outside_window = [
-                index
-                for index in memory.evidence_message_indices
-                if index not in window_message_indices
-            ]
-            if outside_window:
-                raise ValidationError(
-                    "OpenAI memory extraction returned evidence indices outside dialogue window "
-                    f"{window.window_id}: {outside_window}"
+            evidence_indices = _normalize_evidence_indices(memory, window)
+            if evidence_indices is None:
+                continue
+            memories.append(
+                memory.model_copy(
+                    update={"evidence_message_indices": evidence_indices},
                 )
-        return parsed
+            )
+        return ExtractedMemoryBatch(memories=memories)
