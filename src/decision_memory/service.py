@@ -1,25 +1,41 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from . import db
 from .discovery import describe_session, discover_session_files
 from .extract.claims import extract_claims
 from .extract.llm import MemoryExtractor, OpenAIExtractor
-from .extract.phases import detect_design_phase, slice_transcript_to_phase
+from .extract.phases import PhaseWindow, detect_design_phase, slice_transcript_to_phase
 from .ingest import parse_claude_session, parse_codex_session
 from .ingest_logging import append_jsonl_event, session_failure_event
-from .models import QueryOption, to_dict
+from .models import ExtractedClaimBundle, QueryOption, Transcript, to_dict
 from .resolve import resolve_options
 from .rewrite import rewrite_query
 
 ProgressCallback = Callable[[int, int], None]
 WarningCallback = Callable[[str], None]
+
+
+@dataclass(slots=True)
+class ExtractionJob:
+    path: Path
+    transcript: Transcript
+    phase: PhaseWindow
+    phase_transcript: Transcript
+
+
+@dataclass(slots=True)
+class ExtractionSuccess:
+    job: ExtractionJob
+    bundle: ExtractedClaimBundle
 
 
 def current_branch() -> str | None:
@@ -61,6 +77,24 @@ def _parse_session(source_type: str, path: Path):
     raise db.ValidationError(f"unsupported source_type {source_type}")
 
 
+def _validate_extraction_configuration(extractor: MemoryExtractor | None) -> None:
+    if extractor is None:
+        OpenAIExtractor.from_env()
+
+
+def _extract_job(
+    job: ExtractionJob,
+    extractor: MemoryExtractor | None,
+    extractor_lock: Any,
+) -> ExtractionSuccess:
+    if extractor is not None:
+        with extractor_lock:
+            bundle = extract_claims(job.phase_transcript, extractor=extractor, phase_window=job.phase)
+    else:
+        bundle = extract_claims(job.phase_transcript, phase_window=job.phase)
+    return ExtractionSuccess(job=job, bundle=bundle)
+
+
 def ingest_sessions(
     db_path: str,
     *,
@@ -72,42 +106,75 @@ def ingest_sessions(
     log_path: str | Path | None = None,
     max_workers: int = 5,
 ) -> dict[str, Any]:
-    if extractor is None and not os.environ.get("OPENAI_KEY", "").strip():
-        OpenAIExtractor.from_env()
+    _validate_extraction_configuration(extractor)
     db.initialize_database(db_path)
     totals = {"sources": 0, "claims": 0, "spans": 0, "issues": []}
     session_files = discover_session_files(claude_dir=claude_dir, codex_dir=codex_dir)
     total_sessions = len(session_files)
+    completed_sessions = 0
+
+    def record_progress() -> None:
+        nonlocal completed_sessions
+        completed_sessions += 1
+        if progress_callback is not None:
+            progress_callback(completed_sessions, total_sessions)
+
+    def record_issue(issue: str) -> None:
+        totals["issues"].append(issue)
+        if warning_callback is not None:
+            warning_callback(issue)
+
+    worker_count = max(1, max_workers)
+    extractor_lock = Lock()
     with db.connect(db_path) as conn:
-        for index, (source_type, path) in enumerate(session_files, start=1):
-            try:
-                transcript = _parse_session(source_type, path)
-                totals["issues"].extend(transcript.issues)
-                phase = detect_design_phase(transcript)
-                if phase is None:
-                    continue
-                if db.extraction_phase_exists_for_session(conn, transcript.session, phase):
-                    continue
-                phase_transcript = slice_transcript_to_phase(transcript, phase)
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+            future_to_job: dict[Future[ExtractionSuccess], ExtractionJob] = {}
+            for source_type, path in session_files:
                 try:
-                    bundle = extract_claims(phase_transcript, extractor=extractor, phase_window=phase)
-                    counts = db.ingest_claim_bundle(conn, transcript.session, bundle, phase_window=phase)
+                    transcript = _parse_session(source_type, path)
+                    totals["issues"].extend(transcript.issues)
+                    phase = detect_design_phase(transcript)
+                    if phase is None:
+                        record_progress()
+                        continue
+                    if db.extraction_phase_exists_for_session(conn, transcript.session, phase):
+                        record_progress()
+                        continue
+                    phase_transcript = slice_transcript_to_phase(transcript, phase)
                 except Exception as exc:
-                    issue = f"ingest failed for {path}: {exc}"
-                    totals["issues"].append(issue)
+                    record_issue(f"ingest failed for {path}: {exc}")
+                    record_progress()
+                    continue
+                job = ExtractionJob(
+                    path=path,
+                    transcript=transcript,
+                    phase=phase,
+                    phase_transcript=phase_transcript,
+                )
+                future_to_job[executor.submit(_extract_job, job, extractor, extractor_lock)] = job
+
+            for future in as_completed(future_to_job):
+                job = future_to_job[future]
+                try:
+                    success = future.result()
+                    counts = db.ingest_claim_bundle(
+                        conn,
+                        success.job.transcript.session,
+                        success.bundle,
+                        phase_window=success.job.phase,
+                    )
+                    totals["sources"] += counts["sources"]
+                    totals["claims"] += counts["claims"]
+                    totals["spans"] += counts["spans"]
+                except Exception as exc:
+                    issue = f"ingest failed for {job.path}: {exc}"
+                    record_issue(issue)
                     append_jsonl_event(
-                        session_failure_event(transcript=transcript, phase=phase, error=exc),
+                        session_failure_event(transcript=job.transcript, phase=job.phase, error=exc),
                         log_path=log_path,
                     )
-                    if warning_callback is not None:
-                        warning_callback(issue)
-                    continue
-                totals["sources"] += counts["sources"]
-                totals["claims"] += counts["claims"]
-                totals["spans"] += counts["spans"]
-            finally:
-                if progress_callback is not None:
-                    progress_callback(index, total_sessions)
+                finally:
+                    record_progress()
     return totals
 
 
