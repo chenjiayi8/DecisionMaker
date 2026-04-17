@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from concurrent.futures import Future
 
 import pytest
 
@@ -28,6 +29,37 @@ def _write_claude_session(path, messages: list[tuple[str, str]]) -> None:
 class FailingExtractor:
     def extract_window(self, window):
         raise db.ValidationError("provider returned unusable structured output")
+
+
+class CountingExecutor:
+    seen_max_workers: list[int | None] = []
+
+    def __init__(self, max_workers=None):
+        self.seen_max_workers.append(max_workers)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def submit(self, fn, /, *args, **kwargs):
+        future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:  # pragma: no cover - mirrors Future worker behavior
+            future.set_exception(exc)
+        return future
+
+
+class SelectiveExtractor:
+    def __init__(self, successful_extractor):
+        self.successful_extractor = successful_extractor
+
+    def extract_window(self, window):
+        if "FAIL_EXTRACTION" in window.prompt_text():
+            raise db.ValidationError("selective extractor failed this session")
+        return self.successful_extractor.extract_window(window)
 
 
 def test_current_branch_returns_none_when_git_branch_lookup_fails(monkeypatch):
@@ -100,6 +132,76 @@ def test_ingest_sessions_progress_callback_counts_discovered_sessions(
 
     assert result["claims"] == 1
     assert progress_events == [(1, 2), (2, 2)]
+
+
+def test_ingest_sessions_uses_five_workers_by_default(tmp_path, monkeypatch, memory_extractor):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    CountingExecutor.seen_max_workers = []
+    monkeypatch.setattr(service, "ThreadPoolExecutor", CountingExecutor)
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+        extractor=memory_extractor,
+    )
+
+    assert result["claims"] == 1
+    assert CountingExecutor.seen_max_workers == [5]
+
+
+def test_ingest_sessions_progress_counts_skipped_success_and_failed_sessions(tmp_path, memory_extractor):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "a_plain.jsonl",
+        [
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+        ],
+    )
+    _write_claude_session(
+        session_dir / "b_design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    _write_claude_session(
+        session_dir / "c_failing_design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "FAIL_EXTRACTION for this design session."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    progress_events: list[tuple[int, int]] = []
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+        extractor=SelectiveExtractor(memory_extractor),
+        max_workers=2,
+        progress_callback=lambda current, total: progress_events.append((current, total)),
+    )
+
+    assert result["claims"] == 1
+    assert len(result["issues"]) == 1
+    assert "selective extractor failed this session" in result["issues"][0]
+    assert progress_events[-1] == (3, 3)
+    assert len(progress_events) == 3
 
 
 def test_ingest_sessions_skips_sessions_without_design_phase(tmp_path, memory_extractor):
