@@ -58,6 +58,18 @@ class MemoryExtractor(Protocol):
     def extract_window(self, window: DialogueWindow) -> ExtractedMemoryBatch: ...
 
 
+def _env_config() -> tuple[str, str, str]:
+    api_key = os.environ.get("OPENAI_KEY", "").strip()
+    if not api_key:
+        raise ValidationError(
+            "OPENAI_KEY is required for LLM memory extraction. "
+            "Run: decision-memory setup-local or edit ~/.local/share/decision-memory/.env"
+        )
+    base_url = os.environ.get("OPENAI_BASE_URL", "").strip() or DEFAULT_BASE_URL
+    model = os.environ.get("OPENAI_MODEL", "")
+    return api_key, base_url, model.strip() if model and model.strip() else DEFAULT_MODEL
+
+
 def _dedupe_indices(indices: list[int]) -> list[int]:
     deduped: list[int] = []
     seen: set[int] = set()
@@ -98,18 +110,15 @@ class OpenAIExtractor:
         self.model = model
 
     @classmethod
+    def validate_env(cls) -> None:
+        _env_config()
+
+    @classmethod
     def from_env(cls) -> "OpenAIExtractor":
-        api_key = os.environ.get("OPENAI_KEY", "").strip()
-        if not api_key:
-            raise ValidationError(
-                "OPENAI_KEY is required for LLM memory extraction. "
-                "Run: decision-memory setup-local or edit ~/.local/share/decision-memory/.env"
-            )
-        base_url = os.environ.get("OPENAI_BASE_URL", "").strip() or DEFAULT_BASE_URL
-        model = os.environ.get("OPENAI_MODEL", "")
+        api_key, base_url, model = _env_config()
         return cls(
             client=OpenAI(api_key=api_key, base_url=base_url),
-            model=model.strip() if model and model.strip() else DEFAULT_MODEL,
+            model=model,
         )
 
     def extract_window(self, window: DialogueWindow) -> ExtractedMemoryBatch:
