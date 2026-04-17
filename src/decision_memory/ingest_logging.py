@@ -19,6 +19,23 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def transcript_issue_event(
+    *,
+    transcript: Transcript,
+    issue: str,
+) -> dict[str, Any]:
+    return {
+        "timestamp": _utc_now(),
+        "level": "warning",
+        "event": "ingest_transcript_issue",
+        "source_type": transcript.session.source_type,
+        "session_file": transcript.session.session_file,
+        "session_id": transcript.session.session_id,
+        "project_name": transcript.session.identity.project_name,
+        "issue": issue,
+    }
+
+
 def session_failure_event(
     *,
     transcript: Transcript,

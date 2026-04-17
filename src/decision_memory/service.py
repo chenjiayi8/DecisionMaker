@@ -15,7 +15,11 @@ from .extract.claims import extract_claims
 from .extract.llm import MemoryExtractor, OpenAIExtractor
 from .extract.phases import PhaseWindow, detect_design_phase, slice_transcript_to_phase
 from .ingest import parse_claude_session, parse_codex_session
-from .ingest_logging import append_jsonl_event, session_failure_event
+from .ingest_logging import (
+    append_jsonl_event,
+    session_failure_event,
+    transcript_issue_event,
+)
 from .models import ExtractedClaimBundle, QueryOption, Transcript, to_dict
 from .resolve import resolve_options
 from .rewrite import rewrite_query
@@ -167,6 +171,11 @@ def ingest_sessions(
                 try:
                     transcript = _parse_session(source_type, path)
                     totals["issues"].extend(transcript.issues)
+                    for issue in transcript.issues:
+                        append_jsonl_event(
+                            transcript_issue_event(transcript=transcript, issue=issue),
+                            log_path=log_path,
+                        )
                     phase = detect_design_phase(transcript)
                     if phase is None:
                         record_progress()
