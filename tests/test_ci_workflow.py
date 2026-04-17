@@ -83,6 +83,7 @@ def test_readme_documents_local_production_commands():
         "decision-memory search-claims --query sqlite",
         "decision-memory ingest",
         "decision-memory discover-sessions",
+        "--include-sessions",
         "~/.codex/sessions",
         "~/.claude/projects",
         "--codex-dir",

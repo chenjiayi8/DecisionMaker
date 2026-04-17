@@ -3,11 +3,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TextIO
 
 from . import config, db
+from .discovery import discover_session_files
 from .service import (
     delegate_query,
     discover_sessions,
@@ -37,6 +38,60 @@ def _resolve_cli_session_dirs(args: argparse.Namespace) -> tuple[str, str]:
         _default_codex_sessions_dir() if args.codex_dir is None else args.codex_dir
     )
     return claude_dir, codex_dir
+
+
+def _discovery_summary_payload(
+    source_types: Iterable[str],
+    *,
+    session_count: int,
+    claude_dir: str,
+    codex_dir: str,
+) -> dict:
+    source_counts = {"claude": 0, "codex": 0}
+    for source_type in source_types:
+        if source_type in source_counts:
+            source_counts[source_type] += 1
+
+    return {
+        "session_count": session_count,
+        "source_counts": source_counts,
+        "source_dirs": {
+            "claude": claude_dir,
+            "codex": codex_dir,
+        },
+    }
+
+
+def _summarize_discovered_sessions(
+    sessions: list[dict],
+    *,
+    claude_dir: str,
+    codex_dir: str,
+    include_sessions: bool = False,
+) -> dict:
+    payload = _discovery_summary_payload(
+        (session.get("source_type", "") for session in sessions),
+        session_count=len(sessions),
+        claude_dir=claude_dir,
+        codex_dir=codex_dir,
+    )
+    if include_sessions:
+        payload["sessions"] = sessions
+    return payload
+
+
+def _summarize_discovered_session_files(
+    session_files: list[tuple[str, Path]],
+    *,
+    claude_dir: str,
+    codex_dir: str,
+) -> dict:
+    return _discovery_summary_payload(
+        (source_type for source_type, _path in session_files),
+        session_count=len(session_files),
+        claude_dir=claude_dir,
+        codex_dir=codex_dir,
+    )
 
 
 def _render_progress_bar(
@@ -112,6 +167,11 @@ def _parser() -> argparse.ArgumentParser:
     discover = subparsers.add_parser("discover-sessions")
     discover.add_argument("--claude-dir")
     discover.add_argument("--codex-dir")
+    discover.add_argument(
+        "--include-sessions",
+        action="store_true",
+        help="include every discovered session record in addition to compact counts",
+    )
     ingest = subparsers.add_parser("ingest")
     ingest.add_argument("--db")
     ingest.add_argument("--claude-dir")
@@ -148,7 +208,23 @@ def run_command(args: argparse.Namespace) -> dict:
         return {"schema_version": db.initialize_database(db_path)}
     if args.command == "discover-sessions":
         claude_dir, codex_dir = _resolve_cli_session_dirs(args)
-        return {"sessions": discover_sessions(claude_dir=claude_dir, codex_dir=codex_dir)}
+        if not args.include_sessions:
+            session_files = discover_session_files(
+                claude_dir=claude_dir,
+                codex_dir=codex_dir,
+            )
+            return _summarize_discovered_session_files(
+                session_files,
+                claude_dir=claude_dir,
+                codex_dir=codex_dir,
+            )
+        sessions = discover_sessions(claude_dir=claude_dir, codex_dir=codex_dir)
+        return _summarize_discovered_sessions(
+            sessions,
+            claude_dir=claude_dir,
+            codex_dir=codex_dir,
+            include_sessions=args.include_sessions,
+        )
     if args.command == "ingest":
         db_path = config.resolve_db_path(args.db, must_exist=False)
         claude_dir, codex_dir = _resolve_cli_session_dirs(args)
