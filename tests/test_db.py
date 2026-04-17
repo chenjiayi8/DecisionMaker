@@ -114,6 +114,47 @@ def test_search_claims_can_filter_by_logical_project_without_path_leak(db_path):
     assert missing_results == []
 
 
+def test_search_claims_fallback_filters_by_project_without_path_leak(db_path):
+    db.initialize_database(db_path)
+    decision_session = _session("DecisionMaker", "fallback-decision-session")
+    other_session = _session("OtherProject", "fallback-other-session")
+    decision_claim = _claim("claim-fallback-decision")
+    other_claim = _claim("claim-fallback-other")
+    decision_claim.normalized_statement = "use sqlite fallback for decisionmaker memory"
+    other_claim.normalized_statement = "use sqlite fallback for other project memory"
+    decision_bundle = ExtractedClaimBundle(
+        claims=[decision_claim],
+        spans=[EvidenceSpan("span-fallback-decision", "", "assistant", 0, "Use sqlite fallback.", None)],
+        claim_evidence={"claim-fallback-decision": ["span-fallback-decision"]},
+    )
+    other_bundle = ExtractedClaimBundle(
+        claims=[other_claim],
+        spans=[EvidenceSpan("span-fallback-other", "", "assistant", 0, "Use sqlite fallback.", None)],
+        claim_evidence={"claim-fallback-other": ["span-fallback-other"]},
+    )
+
+    with db.connect(db_path) as conn:
+        db.ingest_claim_bundle(conn, decision_session, decision_bundle)
+        db.ingest_claim_bundle(conn, other_session, other_bundle)
+        conn.execute("DROP TABLE claims_fts")
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='claims_fts'"
+        ).fetchone() is None
+
+        unscoped = db.search_claims(conn, "sqlite")
+        decision_results = db.search_claims(conn, "sqlite", project="DecisionMaker")
+        missing_results = db.search_claims(conn, "sqlite", project="MissingProject")
+
+    assert {row["claim_id"] for row in unscoped} == {
+        "claim-fallback-decision",
+        "claim-fallback-other",
+    }
+    assert [row["claim_id"] for row in decision_results] == ["claim-fallback-decision"]
+    assert decision_results[0]["project_name"] == "DecisionMaker"
+    assert "project_path" not in decision_results[0]
+    assert missing_results == []
+
+
 def test_source_persistence_search_and_duplicate_ingest_preserve_row_counts(db_path, memory_extractor):
     db.initialize_database(db_path)
     transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
