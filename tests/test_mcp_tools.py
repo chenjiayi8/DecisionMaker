@@ -22,6 +22,14 @@ def test_mcp_handlers_return_stable_fields(populated_db, options_json):
     assert set(explain.keys()) == {"choice", "confidence", "reason", "evidence_references"}
 
 
+def test_mcp_search_claims_accepts_project_filter(populated_db):
+    search = tool_search_claims(str(populated_db), "sqlite", project="DecisionMaker")
+
+    assert set(search.keys()) == {"claims"}
+    for claim in search["claims"]:
+        assert claim["project_name"] == "DecisionMaker"
+
+
 def test_mcp_handlers_surface_deterministic_error_codes(populated_db, options_json):
     with pytest.raises(db.MissingEvidenceError) as missing:
         tool_inspect_claim(str(populated_db), "missing")

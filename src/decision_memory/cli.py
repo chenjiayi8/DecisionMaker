@@ -180,6 +180,10 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--db")
     search.add_argument("--query", required=True)
     search.add_argument("--limit", type=int, default=20)
+    search.add_argument(
+        "--project",
+        help="Short logical project name to search, for example DecisionMaker",
+    )
     inspect = subparsers.add_parser("inspect-claim")
     inspect.add_argument("--db")
     inspect.add_argument("--claim-id", required=True)
@@ -243,7 +247,7 @@ def run_command(args: argparse.Namespace) -> dict:
                 progress_reporter.finish()
     if args.command == "search-claims":
         db_path = config.resolve_db_path(args.db, must_exist=True)
-        return search_claims(db_path, args.query, args.limit)
+        return search_claims(db_path, args.query, args.limit, project=args.project)
     if args.command == "inspect-claim":
         db_path = config.resolve_db_path(args.db, must_exist=True)
         return inspect_claim(db_path, args.claim_id)

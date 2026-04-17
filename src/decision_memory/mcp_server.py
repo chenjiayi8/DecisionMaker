@@ -14,8 +14,19 @@ except ImportError:  # pragma: no cover
     FastMCP = None
 
 
-def tool_search_claims(db_path: str, query: str, limit: int = 20) -> dict:
-    return search_claims(db_path, query, limit)
+def tool_search_claims(
+    db_path: str,
+    query: str,
+    limit: int = 20,
+    project: str | None = None,
+) -> dict:
+    """Search claims, optionally scoped by short logical project name.
+
+    If the user asks about a specific repository/project, pass the short
+    logical project name via project; do not use filesystem paths because
+    worktrees share memory.
+    """
+    return search_claims(db_path, query, limit, project=project)
 
 
 def tool_inspect_claim(db_path: str, claim_id: str) -> dict:
@@ -39,8 +50,19 @@ def create_server(db_path: str):
     )
 
     @app.tool()
-    def search_claims_tool(query: str, limit: int = 20) -> dict:
-        return tool_search_claims(db_path, query, limit)
+    def search_claims_tool(
+        query: str,
+        limit: int = 20,
+        project: str | None = None,
+    ) -> dict:
+        """Search persisted decision-memory claims.
+
+        If the user asks about a specific repository/project, pass the short
+        logical project name via project, for example "DecisionMaker". Do not use
+        filesystem paths as project identity; worktrees for the same project
+        should share the same project memory.
+        """
+        return tool_search_claims(db_path, query, limit, project=project)
 
     @app.tool()
     def inspect_claim_tool(claim_id: str) -> dict:
