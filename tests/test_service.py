@@ -55,6 +55,27 @@ class CountingExecutor:
         return future
 
 
+class ImmediateExecutor:
+    seen_max_workers: list[int | None] = []
+
+    def __init__(self, max_workers=None):
+        self.seen_max_workers.append(max_workers)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def submit(self, fn, /, *args, **kwargs):
+        future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:  # pragma: no cover - mirrors Future worker behavior
+            future.set_exception(exc)
+        return future
+
+
 class SelectiveExtractor:
     def __init__(self, successful_extractor):
         self.successful_extractor = successful_extractor
@@ -307,6 +328,110 @@ def test_ingest_sessions_extracts_on_workers_and_persists_on_main_thread(tmp_pat
     assert ingest_thread_ids == [main_thread_id, main_thread_id]
     assert len(extractor.thread_ids) >= 2
     assert any(thread_id != main_thread_id for thread_id in extractor.thread_ids)
+
+
+def test_ingest_sessions_aborts_and_rolls_back_partial_persistence_failures(
+    tmp_path,
+    memory_extractor,
+):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "a_design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "Use SQLite as the system of record."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    rows = []
+    for index, (role, text) in enumerate(
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "Use SQLite as the system of record."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+            ("user", "Same session id, different project path should not partial-commit."),
+        ]
+    ):
+        rows.append(
+            json.dumps(
+                {
+                    "type": role,
+                    "message": {"role": role, "content": text},
+                    "timestamp": f"2026-04-09T07:29:{10 + index:02d}.000Z",
+                    "cwd": "/tmp/other-demo",
+                    "sessionId": "service-phase-session",
+                }
+            )
+        )
+    (session_dir / "b_design.jsonl").write_text("\n".join(rows), encoding="utf-8")
+    db_path = tmp_path / "decision-memory.db"
+
+    with pytest.raises(db.ValidationError, match="claim_payload_drift"):
+        service.ingest_sessions(
+            str(db_path),
+            claude_dir=str(session_dir),
+            extractor=memory_extractor,
+            max_workers=1,
+        )
+
+    with db.connect(db_path) as conn:
+        assert db.table_counts(conn) == {
+            "sources": 1,
+            "claims": 1,
+            "evidence_spans": 2,
+            "claim_evidence": 2,
+        }
+
+
+def test_ingest_sessions_bounds_pending_extraction_jobs(tmp_path, monkeypatch, memory_extractor):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    for index in range(5):
+        rows = []
+        for message_index, (role, text) in enumerate(
+            [
+                ("user", "$brainstorming design memory extraction"),
+                ("assistant", f"Use worker batch extraction for session {index}."),
+                ("user", "yes"),
+                ("assistant", "Spec written and ready for implementation planning."),
+            ]
+        ):
+            rows.append(
+                json.dumps(
+                    {
+                        "type": role,
+                        "message": {"role": role, "content": text},
+                        "timestamp": f"2026-04-09T07:30:{10 + message_index:02d}.000Z",
+                        "cwd": f"/tmp/bounded-demo-{index}",
+                        "sessionId": f"bounded-session-{index}",
+                    }
+                )
+            )
+        (session_dir / f"design_{index}.jsonl").write_text("\n".join(rows), encoding="utf-8")
+    pending_batch_sizes: list[int] = []
+
+    def _recording_as_completed(futures):
+        future_list = list(futures)
+        pending_batch_sizes.append(len(future_list))
+        return future_list
+
+    ImmediateExecutor.seen_max_workers = []
+    monkeypatch.setattr(service, "ThreadPoolExecutor", ImmediateExecutor)
+    monkeypatch.setattr(service, "as_completed", _recording_as_completed)
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+        extractor=memory_extractor,
+        max_workers=2,
+    )
+
+    assert result["claims"] == 5
+    assert pending_batch_sizes
+    assert max(pending_batch_sizes) <= 4
 
 
 def test_ingest_sessions_skips_sessions_without_design_phase(tmp_path, memory_extractor):
