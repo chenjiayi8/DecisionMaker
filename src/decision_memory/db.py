@@ -459,17 +459,55 @@ def load_candidate_claims(conn: sqlite3.Connection, terms: list[str]) -> list[di
         claim_ids = [row["claim_id"] for row in conn.execute("SELECT claim_id FROM claims ORDER BY claim_id ASC").fetchall()]
     candidates: list[dict] = []
     for claim_id in claim_ids:
-        row = conn.execute("SELECT claim_id, normalized_statement, rationale_summary, status, confidence FROM claims WHERE claim_id = ?", (claim_id,)).fetchone()
+        row = conn.execute(
+            """
+            SELECT c.claim_id, c.claim_type, c.normalized_statement, c.rationale_summary,
+                   c.status, c.confidence, c.source_id, c.created_at, c.last_supported_at,
+                   s.project_name
+            FROM claims c
+            JOIN sources s ON s.source_id = c.source_id
+            WHERE c.claim_id = ?
+            """,
+            (claim_id,),
+        ).fetchone()
         if row is None:
             continue
-        refs = conn.execute("SELECT span_id FROM claim_evidence WHERE claim_id = ? ORDER BY span_id ASC", (claim_id,)).fetchall()
+        reference_refs = conn.execute(
+            """
+            SELECT claim_id, span_id, evidence_role
+            FROM claim_evidence
+            WHERE claim_id = ?
+            ORDER BY span_id ASC
+            """,
+            (claim_id,),
+        ).fetchall()
+        refs = conn.execute(
+            """
+            SELECT ce.claim_id, ce.span_id, ce.evidence_role,
+                   es.speaker, es.message_index, es.timestamp, es.text, es.source_id
+            FROM claim_evidence ce
+            JOIN evidence_spans es ON es.span_id = ce.span_id
+            WHERE ce.claim_id = ?
+            ORDER BY es.source_id ASC, es.message_index ASC, es.span_id ASC, ce.evidence_role ASC
+            """,
+            (claim_id,),
+        ).fetchall()
         candidates.append({
             "claim_id": row["claim_id"],
+            "claim_type": row["claim_type"],
             "normalized_statement": row["normalized_statement"],
             "rationale_summary": row["rationale_summary"],
             "status": row["status"],
             "confidence": row["confidence"],
-            "evidence_references": [{"claim_id": row["claim_id"], "span_id": r["span_id"], "evidence_role": "support"} for r in refs],
+            "source_id": row["source_id"],
+            "project_name": row["project_name"],
+            "created_at": row["created_at"],
+            "last_supported_at": row["last_supported_at"],
+            "evidence_references": [
+                {"claim_id": ref["claim_id"], "span_id": ref["span_id"], "evidence_role": ref["evidence_role"]}
+                for ref in reference_refs
+            ],
+            "evidence": [dict(ref) for ref in refs],
         })
     return candidates
 
