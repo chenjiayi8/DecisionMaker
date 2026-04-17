@@ -8,7 +8,13 @@ from .models import QueryOption, QueryRewrite, Recommendation
 from .rewrite import tokenize
 
 REJECTING_CLAIM_TYPES = {"refusal"}
-SUPPORTING_CLAIM_TYPES = {"decision", "preference", "constraint", "process_pattern"}
+SUPPORTING_CLAIM_TYPES = {
+    "alternative",
+    "decision",
+    "preference",
+    "constraint",
+    "process_pattern",
+}
 REJECTION_CUES = {
     "refuse",
     "refused",
@@ -21,7 +27,7 @@ REJECTION_CUES = {
     "rather",
     "than",
 }
-USER_STANCE_CLAIM_TYPES = {"decision", "preference", "refusal"}
+USER_STANCE_CLAIM_TYPES = {"alternative", "decision", "preference", "refusal"}
 USER_REJECTION_CLAIM_TYPES = REJECTING_CLAIM_TYPES | {"decision", "preference"}
 EXPLICIT_REJECTION_TERMS = {
     "avoid",
@@ -74,8 +80,45 @@ def _claim_text(claim: dict) -> str:
     return " ".join(chunk for chunk in chunks if chunk)
 
 
+def _support_text(claim: dict) -> str:
+    if str(claim.get("claim_type", "decision")) != "alternative":
+        return _claim_text(claim)
+    chunks = [claim.get("normalized_statement", ""), claim.get("rationale_summary", "") or ""]
+    return " ".join(chunk for chunk in chunks if chunk)
+
+
 def _rejection_text(claim: dict) -> str:
     return claim.get("normalized_statement", "") or ""
+
+
+def _opposed_refusal_text(text: str) -> str:
+    lowered = text.lower()
+    rather_than_index = lowered.find("rather than")
+    if rather_than_index >= 0:
+        after_marker = text[rather_than_index + len("rather than") :]
+        return after_marker.split(",", 1)[0].strip() or after_marker
+
+    alternative_markers = (
+        " and instead ",
+        " but instead ",
+        " instead ",
+        " and requested ",
+        " but requested ",
+        " and wants ",
+        " but wants ",
+        " and wanted ",
+        " but wanted ",
+        " and asked for ",
+        " but asked for ",
+        " while requesting ",
+        " in favor of ",
+    )
+    marker_indexes = [
+        lowered.find(marker) for marker in alternative_markers if lowered.find(marker) >= 0
+    ]
+    if not marker_indexes:
+        return text
+    return text[: min(marker_indexes)].strip() or text
 
 
 def _evidence_references(claim: dict, role: str = "support") -> tuple[dict[str, str], ...]:
@@ -165,6 +208,8 @@ def _is_opposition(claim: dict, option: QueryOption, option_terms: set[str]) -> 
     if not _has_user_evidence(evidence):
         return False
     text = _claim_text(claim) if claim_type in {"decision", "preference"} else _rejection_text(claim)
+    if claim_type == "refusal":
+        text = _opposed_refusal_text(text)
     rejected_terms = set(tokenize(text))
     overlap = option_terms & rejected_terms
     label_overlap = set(tokenize(option.label)) & rejected_terms
@@ -193,7 +238,7 @@ def _is_support(
     if status in {"retracted", "superseded", "contradicted"}:
         return False
     claim_type = str(claim.get("claim_type", "decision"))
-    text = _claim_text(claim)
+    text = _support_text(claim)
     claim_terms = set(tokenize(text))
     overlap = option_terms & claim_terms
     if not overlap:
@@ -209,11 +254,11 @@ def _is_support(
 
 def _is_explicit_support(claim: dict, option: QueryOption, option_terms: set[str]) -> bool:
     claim_type = str(claim.get("claim_type", "decision"))
-    if claim_type not in {"decision", "preference"}:
+    if claim_type not in {"alternative", "decision", "preference"}:
         return False
     if _is_opposition(claim, option, option_terms):
         return False
-    claim_terms = set(tokenize(_claim_text(claim)))
+    claim_terms = set(tokenize(_support_text(claim)))
     return len(option_terms & claim_terms) >= 2
 
 
@@ -249,13 +294,15 @@ def _event_semantic_order_key(event: StanceEvent) -> tuple:
 
 
 def _score_support(claim: dict, option_terms: set[str]) -> float:
-    claim_terms = set(tokenize(_claim_text(claim)))
+    claim_terms = set(tokenize(_support_text(claim)))
     overlap = option_terms & claim_terms
     weight = float(claim.get("confidence", 0.0)) * len(overlap)
     claim_type = str(claim.get("claim_type", "decision"))
     if claim_type in {"decision", "preference"}:
         weight *= 1.2
     elif claim_type == "constraint":
+        weight *= 1.1
+    elif claim_type == "alternative":
         weight *= 1.1
     elif claim_type == "process_pattern":
         weight *= 0.8

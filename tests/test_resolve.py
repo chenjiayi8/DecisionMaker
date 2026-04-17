@@ -184,6 +184,102 @@ def test_later_user_refusal_vetoes_refused_option_and_selects_supported_alternat
     assert considered["b"]["vetoed"] is False
 
 
+def test_later_user_refusal_selects_alternative_claim_type():
+    options = _db_config_options()
+    rewrite = rewrite_query(
+        "Which local production configuration direction should DecisionMemory prefer?", options
+    )
+    candidate_claims = [
+        _candidate(
+            "claim-runtime-refused",
+            "the user refused the proposal that decision memory db should only be required in the mcp server runtime configuration",
+            claim_type="refusal",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="No, DECISION_MEMORY_DB should be configured also when installed",
+        ),
+        _candidate(
+            "claim-install-alternative",
+            "the user suggested installed local config for decision memory db configuration",
+            claim_type="alternative",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="No, DECISION_MEMORY_DB should be configured also when installed",
+        ),
+    ]
+
+    recommendation = resolve_options(rewrite, options, candidate_claims)
+
+    considered = {item["option_id"]: item for item in recommendation.considered_options}
+    assert considered["a"]["vetoed"] is True
+    assert considered["b"]["vetoed"] is False
+    assert recommendation.choice == "b"
+
+
+def test_refusal_with_instead_clause_does_not_veto_suggested_alternative():
+    options = _db_config_options()
+    rewrite = rewrite_query(
+        "Which local production configuration direction should DecisionMemory prefer?", options
+    )
+    candidate_claims = [
+        _candidate(
+            "claim-runtime-refused-with-alternative",
+            "the user refused runtime env only and instead requested installed local config",
+            claim_type="refusal",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="No runtime env only; use installed local config instead.",
+        ),
+        _candidate(
+            "claim-install-alternative",
+            "the user suggested installed local config for decision memory db configuration",
+            claim_type="alternative",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="No runtime env only; use installed local config instead.",
+        ),
+    ]
+
+    recommendation = resolve_options(rewrite, options, candidate_claims)
+
+    considered = {item["option_id"]: item for item in recommendation.considered_options}
+    assert considered["a"]["vetoed"] is True
+    assert considered["b"]["vetoed"] is False
+    assert recommendation.choice == "b"
+
+
+def test_refusal_with_rather_than_clause_vetoes_rejected_option_only():
+    options = _db_config_options()
+    rewrite = rewrite_query(
+        "Which local production configuration direction should DecisionMemory prefer?", options
+    )
+    candidate_claims = [
+        _candidate(
+            "claim-runtime-refused-rather-than",
+            "the user requested installed local config rather than runtime env only",
+            claim_type="refusal",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="Use installed local config rather than runtime env only.",
+        ),
+        _candidate(
+            "claim-install-alternative",
+            "the user suggested installed local config for decision memory db configuration",
+            claim_type="alternative",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="Use installed local config rather than runtime env only.",
+        ),
+    ]
+
+    recommendation = resolve_options(rewrite, options, candidate_claims)
+
+    considered = {item["option_id"]: item for item in recommendation.considered_options}
+    assert considered["a"]["vetoed"] is True
+    assert considered["b"]["vetoed"] is False
+    assert recommendation.choice == "b"
+
+
 def test_later_user_support_recovers_previously_refused_option():
     options = _db_config_options()
     rewrite = rewrite_query(
