@@ -73,6 +73,31 @@ def test_cli_discover_sessions_defaults_to_canonical_session_dirs(
     assert cli.main(["discover-sessions"]) == 0
 
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload == {
+        "session_count": 2,
+        "source_counts": {"claude": 1, "codex": 1},
+        "source_dirs": {
+            "claude": str(claude_projects),
+            "codex": str(codex_sessions),
+        },
+    }
+
+
+def test_cli_discover_sessions_can_include_full_session_details(
+    monkeypatch, tmp_path, capsys
+):
+    home = tmp_path / "home"
+    codex_sessions = home / ".codex" / "sessions"
+    claude_projects = home / ".claude" / "projects"
+    _copy_fixture_sessions(codex_sessions)
+    _copy_fixture_sessions(claude_projects)
+    monkeypatch.setenv("HOME", str(home))
+
+    assert cli.main(["discover-sessions", "--include-sessions"]) == 0
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["session_count"] == 2
+    assert payload["source_counts"] == {"claude": 1, "codex": 1}
     session_files = {Path(session["session_file"]) for session in payload["sessions"]}
     assert codex_sessions / "codex_session_min.jsonl" in session_files
     assert claude_projects / "claude_session_min.jsonl" in session_files
@@ -96,6 +121,7 @@ def test_cli_discover_sessions_explicit_dirs_override_defaults(
         cli.main(
             [
                 "discover-sessions",
+                "--include-sessions",
                 "--codex-dir",
                 str(explicit_codex_sessions),
                 "--claude-dir",
@@ -128,7 +154,11 @@ def test_cli_discover_sessions_explicit_empty_dirs_do_not_use_defaults(
     )
 
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert payload["sessions"] == []
+    assert payload == {
+        "session_count": 0,
+        "source_counts": {"claude": 0, "codex": 0},
+        "source_dirs": {"claude": "", "codex": ""},
+    }
 
 
 def test_cli_discover_sessions_partial_override_defaults_only_omitted_source(
@@ -144,7 +174,14 @@ def test_cli_discover_sessions_partial_override_defaults_only_omitted_source(
     monkeypatch.setenv("HOME", str(home))
 
     assert (
-        cli.main(["discover-sessions", "--codex-dir", str(explicit_codex_sessions)])
+        cli.main(
+            [
+                "discover-sessions",
+                "--include-sessions",
+                "--codex-dir",
+                str(explicit_codex_sessions),
+            ]
+        )
         == 0
     )
 

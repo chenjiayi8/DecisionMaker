@@ -78,7 +78,9 @@ decision-memory discover-sessions
 
 `decision-memory discover-sessions` scans the same `~/.codex/sessions` and
 `~/.claude/projects` folders by default, and accepts the same `--codex-dir` and
-`--claude-dir` override flags.
+`--claude-dir` override flags. It prints compact JSON counts by default so large
+local transcript stores do not flood the terminal; pass `--include-sessions`
+when you need the full per-session file details.
 
 When run in an interactive terminal, ingest shows a compact progress bar on stderr, for example `50/3000 [###---------------------------]`. The final stdout remains JSON so scripts and pipes can parse command results without filtering progress text.
 
