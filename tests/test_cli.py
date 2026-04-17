@@ -294,6 +294,26 @@ def test_cli_ingest_closes_partial_tty_progress_line_before_error_json(
     assert captured.err == ""
 
 
+def test_cli_ingest_prints_warnings_to_stderr_without_success_spam(monkeypatch, capsys):
+    assert main(["setup-local", "--non-interactive"]) == 0
+    capsys.readouterr()
+
+    def _fake_ingest(*args, warning_callback=None, progress_callback=None, **kwargs):
+        assert warning_callback is not None
+        warning_callback("ingest failed for /tmp/session.jsonl: provider timeout")
+        if progress_callback is not None:
+            progress_callback(1, 1)
+        return {"sources": 0, "claims": 0, "spans": 0, "issues": ["ingest failed"]}
+
+    monkeypatch.setattr(cli, "ingest_sessions", _fake_ingest)
+
+    assert main(["ingest"]) == 0
+
+    captured = capsys.readouterr()
+    assert "warning: ingest failed for /tmp/session.jsonl: provider timeout" in captured.err
+    assert "sources" in captured.out
+
+
 def test_cli_progress_callback_swallow_stream_rendering_failures():
     class _WriteFailingTTY:
         def isatty(self) -> bool:

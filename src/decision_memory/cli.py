@@ -157,6 +157,22 @@ def _progress_callback_for_stream(stream: TextIO) -> ProgressCallback | None:
     return reporter.update
 
 
+def _warning_callback_for_stream(
+    stream: TextIO,
+    progress_reporter: _ProgressReporter | None = None,
+) -> Callable[[str], None]:
+    def warn(message: str) -> None:
+        if progress_reporter is not None:
+            progress_reporter.finish()
+        try:
+            stream.write(f"warning: {message}\n")
+            stream.flush()
+        except (OSError, ValueError):
+            return
+
+    return warn
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="decision-memory")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -241,6 +257,7 @@ def run_command(args: argparse.Namespace) -> dict:
                 progress_callback=(
                     progress_reporter.update if progress_reporter is not None else None
                 ),
+                warning_callback=_warning_callback_for_stream(sys.stderr, progress_reporter),
             )
         finally:
             if progress_reporter is not None:

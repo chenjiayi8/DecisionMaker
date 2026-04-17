@@ -25,6 +25,11 @@ def _write_claude_session(path, messages: list[tuple[str, str]]) -> None:
     path.write_text("\n".join(rows))
 
 
+class FailingExtractor:
+    def extract_window(self, window):
+        raise db.ValidationError("provider returned unusable structured output")
+
+
 def test_current_branch_returns_none_when_git_branch_lookup_fails(monkeypatch):
     def fail_branch_lookup(*args, **kwargs):
         return subprocess.CompletedProcess(args[0], 128, "", "fatal: not a git repository")
@@ -145,6 +150,48 @@ def test_ingest_sessions_records_zero_claim_design_phase(tmp_path):
     with db.connect(db_path) as conn:
         row = conn.execute("SELECT phase, claim_count FROM extraction_phases").fetchone()
     assert dict(row) == {"phase": "design", "claim_count": 0}
+
+
+def test_ingest_sessions_records_worker_failure_issue_warning_and_jsonl_log(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "We should use SQLite as the system of record."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    warnings: list[str] = []
+    log_path = tmp_path / "logs" / "ingest.jsonl"
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+        extractor=FailingExtractor(),
+        warning_callback=warnings.append,
+        log_path=log_path,
+        max_workers=1,
+    )
+
+    assert result["sources"] == 0
+    assert result["claims"] == 0
+    assert result["spans"] == 0
+    assert len(result["issues"]) == 1
+    assert "design.jsonl" in result["issues"][0]
+    assert "provider returned unusable structured output" in result["issues"][0]
+    assert warnings == result["issues"]
+    event = json.loads(log_path.read_text(encoding="utf-8").strip())
+    assert event["level"] == "warning"
+    assert event["event"] == "ingest_session_failed"
+    assert event["session_file"].endswith("design.jsonl")
+    assert event["project_name"] == "demo"
+    assert event["phase"] == "design"
+    assert event["error_type"] == "ValidationError"
+    assert "provider returned unusable structured output" in event["error_message"]
+    assert "traceback" in event
 
 
 def test_ingest_sessions_skips_already_recorded_design_phase(tmp_path, memory_extractor):
