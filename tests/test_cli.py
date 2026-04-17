@@ -314,6 +314,60 @@ def test_cli_ingest_prints_warnings_to_stderr_without_success_spam(monkeypatch, 
     assert "sources" in captured.out
 
 
+def test_cli_ingest_compacts_issues_by_default(monkeypatch, capsys):
+    assert main(["setup-local", "--non-interactive"]) == 0
+    capsys.readouterr()
+
+    def _fake_ingest(*args, warning_callback=None, progress_callback=None, **kwargs):
+        return {
+            "sources": 0,
+            "claims": 0,
+            "spans": 0,
+            "issues": ["first noisy parse issue", "second noisy parse issue"],
+        }
+
+    monkeypatch.setattr(cli, "ingest_sessions", _fake_ingest)
+
+    assert main(["ingest"]) == 0
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload == {
+        "claims": 0,
+        "issue_count": 2,
+        "issues_omitted": 2,
+        "log_path": str(config.app_dir() / "logs" / "ingest.jsonl"),
+        "sources": 0,
+        "spans": 0,
+    }
+
+
+def test_cli_ingest_can_include_full_issues(monkeypatch, capsys):
+    assert main(["setup-local", "--non-interactive"]) == 0
+    capsys.readouterr()
+
+    def _fake_ingest(*args, warning_callback=None, progress_callback=None, **kwargs):
+        return {
+            "sources": 0,
+            "claims": 0,
+            "spans": 0,
+            "issues": ["first noisy parse issue", "second noisy parse issue"],
+        }
+
+    monkeypatch.setattr(cli, "ingest_sessions", _fake_ingest)
+
+    assert main(["ingest", "--include-issues"]) == 0
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload == {
+        "claims": 0,
+        "issue_count": 2,
+        "issues": ["first noisy parse issue", "second noisy parse issue"],
+        "log_path": str(config.app_dir() / "logs" / "ingest.jsonl"),
+        "sources": 0,
+        "spans": 0,
+    }
+
+
 def test_cli_progress_callback_swallow_stream_rendering_failures():
     class _WriteFailingTTY:
         def isatty(self) -> bool:

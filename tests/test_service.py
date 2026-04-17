@@ -214,6 +214,37 @@ def test_ingest_sessions_progress_callback_counts_discovered_sessions(
     assert progress_events == [(1, 2), (2, 2)]
 
 
+def test_ingest_sessions_logs_transcript_parse_issues(tmp_path, memory_extractor):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_path = session_dir / "parse_issues.jsonl"
+    _write_claude_session(
+        session_path,
+        [("user", "This session has metadata but no design phase.")],
+    )
+    with session_path.open("a", encoding="utf-8") as handle:
+        handle.write("\n{not json")
+        handle.write("\n[]")
+    log_path = tmp_path / "logs" / "ingest.jsonl"
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+        extractor=memory_extractor,
+        log_path=log_path,
+    )
+
+    assert result["sources"] == 0
+    assert len(result["issues"]) == 2
+    events = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert [event["event"] for event in events] == [
+        "ingest_transcript_issue",
+        "ingest_transcript_issue",
+    ]
+    assert {event["session_file"] for event in events} == {str(session_path)}
+    assert [event["issue"] for event in events] == result["issues"]
+
+
 def test_ingest_sessions_uses_five_workers_by_default(tmp_path, monkeypatch, memory_extractor):
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()
