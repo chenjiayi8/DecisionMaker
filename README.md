@@ -92,15 +92,21 @@ Override either source folder when needed:
 decision-memory ingest --codex-dir /path/to/codex/sessions --claude-dir /path/to/claude/projects
 ```
 
-Query commands continue to read only local SQLite data after ingestion:
+Read-only commands continue to use only local SQLite data after ingestion:
 
 ```bash
+decision-memory status
 decision-memory search-claims --query sqlite
 decision-memory search-claims --query sqlite --project DecisionMaker
 decision-memory inspect-claim --claim-id <claim-id>
 decision-memory delegate-query --question "Which storage should I use?" --options-json '[{"option_id":"sqlite","label":"SQLite","features":["sqlite","local"]},{"option_id":"postgres","label":"Postgres","features":["postgres","server"]}]'
 decision-memory explain-choice --question "Why sqlite?" --options-json '[{"option_id":"sqlite","label":"SQLite","features":["sqlite","local"]},{"option_id":"postgres","label":"Postgres","features":["postgres","server"]}]'
 ```
+
+Use `decision-memory status` to inspect the configured database without calling
+the provider. It prints JSON totals for ingested sessions, claims, evidence
+spans, extraction phases, and claim distributions by source type, project,
+status, and claim type.
 
 Use `--project <name>` to search one logical project memory. Project names are logical identities such as `DecisionMaker`, not filesystem paths; worktrees for the same project intentionally share the same memory scope.
 

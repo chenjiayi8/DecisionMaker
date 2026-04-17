@@ -185,49 +185,171 @@ def _summarize_ingest_cli_result(result: dict, *, include_issues: bool = False) 
     return payload
 
 
+def _count_by(conn: db.sqlite3.Connection, table: str, column: str) -> dict[str, int]:
+    rows = conn.execute(
+        f"""
+        SELECT {column} AS value, COUNT(*) AS total
+        FROM {table}
+        GROUP BY {column}
+        ORDER BY {column} ASC
+        """
+    ).fetchall()
+    return {row["value"]: int(row["total"]) for row in rows}
+
+
+def _database_status(db_path: Path) -> dict:
+    with db.connect(db_path) as conn:
+        return {
+            "db_path": str(db_path),
+            "schema_version": db.detect_schema_version(conn),
+            "sessions": {
+                "total": db.table_count(conn, "sources"),
+                "by_source_type": _count_by(conn, "sources", "source_type"),
+                "by_project": _count_by(conn, "sources", "project_name"),
+            },
+            "claims": {
+                "total": db.table_count(conn, "claims"),
+                "by_status": _count_by(conn, "claims", "status"),
+                "by_type": _count_by(conn, "claims", "claim_type"),
+            },
+            "evidence_spans": {"total": db.table_count(conn, "evidence_spans")},
+            "claim_evidence_links": {"total": db.table_count(conn, "claim_evidence")},
+            "extraction_phases": {"total": db.table_count(conn, "extraction_phases")},
+        }
+
+
+def _add_db_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--db",
+        help=(
+            "SQLite database path. Omit to use DECISION_MEMORY_DB from the app "
+            "configuration created by setup-local."
+        ),
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="decision-memory")
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    setup_local = subparsers.add_parser("setup-local")
-    setup_local.add_argument("--non-interactive", action="store_true")
-    init_db = subparsers.add_parser("init-db")
-    init_db.add_argument("--db")
-    discover = subparsers.add_parser("discover-sessions")
-    discover.add_argument("--claude-dir")
-    discover.add_argument("--codex-dir")
+    parser = argparse.ArgumentParser(
+        prog="decision-memory",
+        description="Manage local, evidence-backed decision memory for agent sessions.",
+    )
+    subparsers = parser.add_subparsers(
+        dest="command",
+        required=True,
+        title="commands",
+        metavar="command",
+    )
+    setup_local = subparsers.add_parser(
+        "setup-local",
+        help="create local config, provider settings, and the default SQLite database",
+        description="Create local config, provider settings, and the default SQLite database.",
+    )
+    setup_local.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="accept default paths/provider values without prompting",
+    )
+    init_db = subparsers.add_parser(
+        "init-db",
+        help="initialize or upgrade a decision-memory SQLite database",
+        description="Initialize or upgrade a decision-memory SQLite database.",
+    )
+    _add_db_argument(init_db)
+    discover = subparsers.add_parser(
+        "discover-sessions",
+        help="count discoverable Claude and Codex session files before ingest",
+        description="Count discoverable Claude and Codex session files before ingest.",
+    )
+    discover.add_argument(
+        "--claude-dir",
+        help="Claude projects directory to scan; defaults to ~/.claude/projects",
+    )
+    discover.add_argument(
+        "--codex-dir",
+        help="Codex sessions directory to scan; defaults to ~/.codex/sessions",
+    )
     discover.add_argument(
         "--include-sessions",
         action="store_true",
         help="include every discovered session record in addition to compact counts",
     )
-    ingest = subparsers.add_parser("ingest")
-    ingest.add_argument("--db")
-    ingest.add_argument("--claude-dir")
-    ingest.add_argument("--codex-dir")
+    ingest = subparsers.add_parser(
+        "ingest",
+        help="extract claims from local Claude/Codex sessions into SQLite",
+        description="Extract claims from local Claude/Codex sessions into SQLite.",
+    )
+    _add_db_argument(ingest)
+    ingest.add_argument(
+        "--claude-dir",
+        help="Claude projects directory to ingest; defaults to ~/.claude/projects",
+    )
+    ingest.add_argument(
+        "--codex-dir",
+        help="Codex sessions directory to ingest; defaults to ~/.codex/sessions",
+    )
     ingest.add_argument(
         "--include-issues",
         action="store_true",
         help="include full issue strings in stdout instead of compact counts",
     )
-    search = subparsers.add_parser("search-claims")
-    search.add_argument("--db")
-    search.add_argument("--query", required=True)
-    search.add_argument("--limit", type=int, default=20)
+    status = subparsers.add_parser(
+        "status",
+        help="show database statistics for ingested sessions and claims",
+        description="Show database statistics for ingested sessions and claims.",
+    )
+    _add_db_argument(status)
+    search = subparsers.add_parser(
+        "search-claims",
+        help="search local claims using full-text matching",
+        description="Search local claims using full-text matching.",
+    )
+    _add_db_argument(search)
+    search.add_argument("--query", required=True, help="Text to search in stored claims")
+    search.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="maximum number of matching claims to return (default: 20)",
+    )
     search.add_argument(
         "--project",
         help="Short logical project name to search, for example DecisionMaker",
     )
-    inspect = subparsers.add_parser("inspect-claim")
-    inspect.add_argument("--db")
-    inspect.add_argument("--claim-id", required=True)
-    delegate = subparsers.add_parser("delegate-query")
-    delegate.add_argument("--db")
-    delegate.add_argument("--question", required=True)
-    delegate.add_argument("--options-json", required=True)
-    explain = subparsers.add_parser("explain-choice")
-    explain.add_argument("--db")
-    explain.add_argument("--question", required=True)
-    explain.add_argument("--options-json", required=True)
+    inspect = subparsers.add_parser(
+        "inspect-claim",
+        help="show one claim with its supporting evidence spans",
+        description="Show one claim with its supporting evidence spans.",
+    )
+    _add_db_argument(inspect)
+    inspect.add_argument(
+        "--claim-id",
+        required=True,
+        help="claim identifier to inspect",
+    )
+    delegate = subparsers.add_parser(
+        "delegate-query",
+        help="rank supplied options against local memory evidence",
+        description="Rank supplied options against local memory evidence.",
+    )
+    _add_db_argument(delegate)
+    delegate.add_argument("--question", required=True, help="decision question to answer")
+    delegate.add_argument(
+        "--options-json",
+        required=True,
+        help="JSON list of options, each with option_id, label, and features",
+    )
+    explain = subparsers.add_parser(
+        "explain-choice",
+        help="return the chosen option plus concise evidence references",
+        description="Return the chosen option plus concise evidence references.",
+    )
+    _add_db_argument(explain)
+    explain.add_argument("--question", required=True, help="decision question to answer")
+    explain.add_argument(
+        "--options-json",
+        required=True,
+        help="JSON list of options, each with option_id, label, and features",
+    )
     return parser
 
 
@@ -283,6 +405,9 @@ def run_command(args: argparse.Namespace) -> dict:
         finally:
             if progress_reporter is not None:
                 progress_reporter.finish()
+    if args.command == "status":
+        db_path = config.resolve_db_path(args.db, must_exist=True)
+        return _database_status(db_path)
     if args.command == "search-claims":
         db_path = config.resolve_db_path(args.db, must_exist=True)
         return search_claims(db_path, args.query, args.limit, project=args.project)
