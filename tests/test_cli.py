@@ -10,6 +10,13 @@ from decision_memory import cli, config, db
 from decision_memory.cli import main
 from decision_memory.extract import llm
 from decision_memory.extract.llm import ExtractedMemoryBatch
+from decision_memory.models import (
+    EvidenceSpan,
+    ExtractedClaim,
+    ExtractedClaimBundle,
+    ProjectIdentity,
+    SessionRecord,
+)
 from decision_memory.service import ingest_sessions
 
 
@@ -39,6 +46,59 @@ def _copy_fixture_sessions(target_dir: Path) -> None:
             source.read_text(encoding="utf-8"),
             encoding="utf-8",
         )
+
+
+def _session_record(source_type: str, session_id: str, project_name: str) -> SessionRecord:
+    project_path = f"/tmp/projects/{project_name}"
+    return SessionRecord(
+        source_type=source_type,
+        session_id=session_id,
+        session_file="tests/fixtures/codex_session_min.jsonl",
+        cwd=project_path,
+        identity=ProjectIdentity(
+            project_name=project_name,
+            project_path=project_path,
+            git_root=project_path,
+            git_branch="main",
+            git_remote=None,
+            project_identity_method="test",
+        ),
+        started_at=None,
+        ended_at=None,
+    )
+
+
+def _claim(claim_id: str, status: str = "active") -> ExtractedClaim:
+    return ExtractedClaim(
+        claim_id=claim_id,
+        claim_type="decision",
+        subject="agent",
+        predicate="decided",
+        object="Use SQLite for local memory.",
+        normalized_statement=f"use sqlite for local memory {claim_id}",
+        rationale_summary="SQLite keeps the memory local.",
+        status=status,
+        confidence=0.9,
+        created_at=None,
+        last_supported_at=None,
+        extractor_metadata_json='{"extractor":"test"}',
+    )
+
+
+def _bundle(claim: ExtractedClaim) -> ExtractedClaimBundle:
+    span = EvidenceSpan(
+        span_id=f"span-{claim.claim_id}",
+        source_id="",
+        speaker="assistant",
+        message_index=0,
+        text="Use SQLite for local memory.",
+        timestamp=None,
+    )
+    return ExtractedClaimBundle(
+        claims=[claim],
+        spans=[span],
+        claim_evidence={claim.claim_id: [span.span_id]},
+    )
 
 
 class _TTYBuffer(io.StringIO):
@@ -80,6 +140,68 @@ def test_cli_discover_sessions_defaults_to_canonical_session_dirs(
             "claude": str(claude_projects),
             "codex": str(codex_sessions),
         },
+    }
+
+
+def test_cli_help_describes_commands_and_common_arguments(capsys):
+    parser = cli._parser()
+
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["--help"])
+
+    assert excinfo.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "setup-local" in help_text
+    assert "create local config" in help_text
+    assert "status" in help_text
+    assert "show database statistics" in help_text
+
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["search-claims", "--help"])
+
+    assert excinfo.value.code == 0
+    search_help = capsys.readouterr().out
+    assert "--db DB" in search_help
+    assert "SQLite database path" in search_help
+    assert "--query QUERY" in search_help
+    assert "Text to search" in search_help
+
+
+def test_cli_status_reports_ingested_session_and_claim_statistics(
+    db_path, capsys
+):
+    db.initialize_database(db_path)
+    with db.connect(db_path) as conn:
+        db.ingest_claim_bundle(
+            conn,
+            _session_record("claude", "claude-session", "DecisionMaker"),
+            _bundle(_claim("claim-active")),
+        )
+        db.ingest_claim_bundle(
+            conn,
+            _session_record("codex", "codex-session", "OtherProject"),
+            _bundle(_claim("claim-contradicted", status="contradicted")),
+        )
+
+    assert main(["status", "--db", str(db_path)]) == 0
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload == {
+        "db_path": str(db_path),
+        "schema_version": db.SCHEMA_VERSION,
+        "sessions": {
+            "total": 2,
+            "by_source_type": {"claude": 1, "codex": 1},
+            "by_project": {"DecisionMaker": 1, "OtherProject": 1},
+        },
+        "claims": {
+            "total": 2,
+            "by_status": {"active": 1, "contradicted": 1},
+            "by_type": {"decision": 2},
+        },
+        "evidence_spans": {"total": 2},
+        "claim_evidence_links": {"total": 2},
+        "extraction_phases": {"total": 0},
     }
 
 
