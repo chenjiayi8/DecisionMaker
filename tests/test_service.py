@@ -330,10 +330,34 @@ def test_ingest_sessions_extracts_on_workers_and_persists_on_main_thread(tmp_pat
     assert any(thread_id != main_thread_id for thread_id in extractor.thread_ids)
 
 
-def test_ingest_sessions_aborts_and_rolls_back_partial_persistence_failures(
+def test_ingest_sessions_continues_and_rolls_back_partial_persistence_failures(
     tmp_path,
-    memory_extractor,
 ):
+    class PromptMemoryExtractor:
+        def extract_window(self, window):
+            prompt_text = window.prompt_text()
+            if "searchable local memory" in prompt_text:
+                statement = "Use searchable local memory for decision support."
+            elif "Use SQLite as the system of record" in prompt_text:
+                statement = "Use SQLite as the system of record."
+            else:
+                return ExtractedMemoryBatch(memories=[])
+            return ExtractedMemoryBatch(
+                memories=[
+                    ExtractedMemory(
+                        memory_type="decision",
+                        statement=statement,
+                        proposal_summary=statement,
+                        user_stance="accepted",
+                        refusal_reason=None,
+                        user_suggested_alternative=None,
+                        evidence_message_indices=[1, 2],
+                        confidence=0.9,
+                        noise_reason=None,
+                    )
+                ]
+            )
+
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()
     _write_claude_session(
@@ -367,23 +391,68 @@ def test_ingest_sessions_aborts_and_rolls_back_partial_persistence_failures(
             )
         )
     (session_dir / "b_design.jsonl").write_text("\n".join(rows), encoding="utf-8")
-    db_path = tmp_path / "decision-memory.db"
-
-    with pytest.raises(db.ValidationError, match="claim_payload_drift"):
-        service.ingest_sessions(
-            str(db_path),
-            claude_dir=str(session_dir),
-            extractor=memory_extractor,
-            max_workers=1,
+    rows = []
+    for index, (role, text) in enumerate(
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "Use searchable local memory for decision support."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ]
+    ):
+        rows.append(
+            json.dumps(
+                {
+                    "type": role,
+                    "message": {"role": role, "content": text},
+                    "timestamp": f"2026-04-09T07:30:{10 + index:02d}.000Z",
+                    "cwd": "/tmp/search-demo",
+                    "sessionId": "search-session",
+                }
+            )
         )
+    (session_dir / "c_design.jsonl").write_text("\n".join(rows), encoding="utf-8")
+    db_path = tmp_path / "decision-memory.db"
+    log_path = tmp_path / "logs" / "ingest.jsonl"
+    warnings: list[str] = []
+    progress_events: list[tuple[int, int]] = []
+
+    result = service.ingest_sessions(
+        str(db_path),
+        claude_dir=str(session_dir),
+        extractor=PromptMemoryExtractor(),
+        max_workers=1,
+        warning_callback=warnings.append,
+        progress_callback=lambda current, total: progress_events.append((current, total)),
+        log_path=log_path,
+    )
+
+    assert result["claims"] == 2
+    assert len(result["issues"]) == 1
+    assert "claim_payload_drift" in result["issues"][0]
+    assert "b_design.jsonl" in result["issues"][0]
+    assert warnings == result["issues"]
+    assert progress_events[-1] == (3, 3)
+    event = json.loads(log_path.read_text(encoding="utf-8").strip())
+    assert event["event"] == "ingest_session_failed"
+    assert event["session_file"].endswith("b_design.jsonl")
+    assert event["error_type"] == "ValidationError"
+    assert event["error_message"] == "claim_payload_drift"
 
     with db.connect(db_path) as conn:
         assert db.table_counts(conn) == {
-            "sources": 1,
-            "claims": 1,
-            "evidence_spans": 2,
-            "claim_evidence": 2,
+            "sources": 2,
+            "claims": 2,
+            "evidence_spans": 4,
+            "claim_evidence": 4,
         }
+        source_files = {
+            row["session_file"]
+            for row in conn.execute("SELECT session_file FROM sources").fetchall()
+        }
+    assert any(source_file.endswith("a_design.jsonl") for source_file in source_files)
+    assert any(source_file.endswith("c_design.jsonl") for source_file in source_files)
+    assert not any(source_file.endswith("b_design.jsonl") for source_file in source_files)
 
 
 def test_ingest_sessions_bounds_pending_extraction_jobs(tmp_path, monkeypatch, memory_extractor):

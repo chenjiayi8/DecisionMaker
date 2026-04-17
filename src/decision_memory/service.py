@@ -137,20 +137,25 @@ def ingest_sessions(
                     job = pending_jobs[future]
                     try:
                         success = future.result()
-                    except Exception as exc:
-                        issue = f"ingest failed for {job.path}: {exc}"
-                        record_issue(issue)
-                        append_jsonl_event(
-                            session_failure_event(transcript=job.transcript, phase=job.phase, error=exc),
-                            log_path=log_path,
-                        )
-                    else:
                         counts = db.ingest_claim_bundle(
                             conn,
                             success.job.transcript.session,
                             success.bundle,
                             phase_window=success.job.phase,
                         )
+                    except Exception as exc:
+                        conn.rollback()
+                        issue = f"ingest failed for {job.path}: {exc}"
+                        record_issue(issue)
+                        append_jsonl_event(
+                            session_failure_event(
+                                transcript=job.transcript,
+                                phase=job.phase,
+                                error=exc,
+                            ),
+                            log_path=log_path,
+                        )
+                    else:
                         totals["sources"] += counts["sources"]
                         totals["claims"] += counts["claims"]
                         totals["spans"] += counts["spans"]
