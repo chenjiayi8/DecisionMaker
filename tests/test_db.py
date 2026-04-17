@@ -8,7 +8,13 @@ from decision_memory import db
 from decision_memory.extract.claims import extract_claims
 from decision_memory.extract.phases import PhaseWindow
 from decision_memory.ingest import parse_claude_session
-from decision_memory.models import EvidenceSpan, ExtractedClaim, ExtractedClaimBundle
+from decision_memory.models import (
+    EvidenceSpan,
+    ExtractedClaim,
+    ExtractedClaimBundle,
+    ProjectIdentity,
+    SessionRecord,
+)
 
 
 def _source_id_for(transcript):
@@ -36,12 +42,76 @@ def _claim(claim_id):
     )
 
 
+def _session(project_name: str, session_id: str) -> SessionRecord:
+    project_path = f"/tmp/worktrees/{project_name}/{session_id}"
+    return SessionRecord(
+        source_type="claude",
+        session_id=session_id,
+        session_file="tests/fixtures/claude_session_min.jsonl",
+        cwd=project_path,
+        identity=ProjectIdentity(
+            project_name=project_name,
+            project_path=project_path,
+            git_root=f"/tmp/repos/{project_name}",
+            git_branch="main",
+            git_remote=None,
+            project_identity_method="test",
+        ),
+        started_at=None,
+        ended_at=None,
+    )
+
+
 def test_schema_creation_and_unique_indexes(db_path):
     db.initialize_database(db_path)
     with db.connect(db_path) as conn:
         indexes = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
         assert {"idx_sources_unique", "idx_claims_unique", "idx_spans_unique", "idx_claim_evidence_unique"} <= indexes
         assert db.detect_schema_version(conn) == db.SCHEMA_VERSION
+
+
+def test_schema_v4_creates_project_name_index(db_path):
+    assert db.initialize_database(db_path) == 4
+    with db.connect(db_path) as conn:
+        indexes = {
+            row["name"]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+
+    assert "idx_sources_project_name" in indexes
+
+
+def test_search_claims_can_filter_by_logical_project_without_path_leak(db_path):
+    db.initialize_database(db_path)
+    decision_session = _session("DecisionMaker", "decision-session")
+    other_session = _session("OtherProject", "other-session")
+    decision_claim = _claim("claim-decision")
+    other_claim = _claim("claim-other")
+    decision_claim.normalized_statement = "use sqlite for decisionmaker memory"
+    other_claim.normalized_statement = "use sqlite for other project memory"
+    decision_bundle = ExtractedClaimBundle(
+        claims=[decision_claim],
+        spans=[EvidenceSpan("span-decision", "", "assistant", 0, "Use sqlite for DecisionMaker.", None)],
+        claim_evidence={"claim-decision": ["span-decision"]},
+    )
+    other_bundle = ExtractedClaimBundle(
+        claims=[other_claim],
+        spans=[EvidenceSpan("span-other", "", "assistant", 0, "Use sqlite for OtherProject.", None)],
+        claim_evidence={"claim-other": ["span-other"]},
+    )
+
+    with db.connect(db_path) as conn:
+        db.ingest_claim_bundle(conn, decision_session, decision_bundle)
+        db.ingest_claim_bundle(conn, other_session, other_bundle)
+        unscoped = db.search_claims(conn, "sqlite")
+        decision_results = db.search_claims(conn, "sqlite", project="DecisionMaker")
+        missing_results = db.search_claims(conn, "sqlite", project="MissingProject")
+
+    assert {row["claim_id"] for row in unscoped} == {"claim-decision", "claim-other"}
+    assert [row["claim_id"] for row in decision_results] == ["claim-decision"]
+    assert decision_results[0]["project_name"] == "DecisionMaker"
+    assert "project_path" not in decision_results[0]
+    assert missing_results == []
 
 
 def test_source_persistence_search_and_duplicate_ingest_preserve_row_counts(db_path, memory_extractor):
@@ -164,7 +234,7 @@ def test_forward_only_upgrade_preserves_row_counts_and_search(db_path):
     with db.connect(db_path) as conn:
         assert db.detect_schema_version(conn) == 0
         db.upgrade_database(conn)
-        assert db.detect_schema_version(conn) == db.SCHEMA_VERSION == 3
+        assert db.detect_schema_version(conn) == db.SCHEMA_VERSION == 4
         counts = db.table_counts(conn)
         results = db.search_claims(conn, "sqlite")
     assert counts == {"sources": 1, "claims": 1, "evidence_spans": 1, "claim_evidence": 1}
@@ -178,8 +248,8 @@ def test_rollback_is_unsupported(db_path):
             db.upgrade_database(conn, 0)
 
 
-def test_schema_v3_creates_extraction_phases_table(db_path):
-    assert db.initialize_database(db_path) == 3
+def test_schema_v4_preserves_extraction_phases_table(db_path):
+    assert db.initialize_database(db_path) == 4
     with db.connect(db_path) as conn:
         table = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='extraction_phases'"
