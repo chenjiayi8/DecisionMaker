@@ -9,6 +9,64 @@ from decision_memory.mcp_server import (
     tool_inspect_claim,
     tool_search_claims,
 )
+from decision_memory.models import (
+    EvidenceSpan,
+    ExtractedClaim,
+    ExtractedClaimBundle,
+    ProjectIdentity,
+    SessionRecord,
+)
+
+
+def _session_record() -> SessionRecord:
+    return SessionRecord(
+        source_type="codex",
+        session_id="mcp-resolution-session",
+        session_file="tests/fixtures/mcp_resolution.jsonl",
+        cwd="/tmp/DecisionMaker",
+        identity=ProjectIdentity(
+            project_name="DecisionMaker",
+            project_path="/tmp/DecisionMaker",
+            git_root="/tmp/DecisionMaker",
+            git_branch="feature/test",
+            git_remote=None,
+            project_identity_method="test",
+        ),
+        started_at="2026-04-16T10:00:00.000Z",
+        ended_at=None,
+    )
+
+
+def _claim(
+    claim_id: str,
+    claim_type: str,
+    statement: str,
+    timestamp: str,
+) -> ExtractedClaim:
+    return ExtractedClaim(
+        claim_id=claim_id,
+        claim_type=claim_type,
+        subject="decision-memory",
+        predicate="configuration",
+        object=statement,
+        normalized_statement=statement,
+        rationale_summary=statement,
+        status="active",
+        confidence=0.97,
+        created_at=timestamp,
+        last_supported_at=timestamp,
+        extractor_metadata_json='{"extractor":"test"}',
+    )
+
+
+def _db_config_options_json() -> str:
+    return (
+        '[{"option_id":"a","label":"Runtime env only",'
+        '"features":["Require DECISION_MEMORY_DB only in MCP client runtime env"]},'
+        '{"option_id":"b","label":"Installed local config",'
+        '"features":["Configure DECISION_MEMORY_DB during installation setup-local",'
+        '"Let MCP runtime read shared local config"]}]'
+    )
 
 
 def test_mcp_handlers_return_stable_fields(populated_db, options_json):
@@ -39,9 +97,115 @@ def test_mcp_handlers_surface_deterministic_error_codes(populated_db, options_js
     assert invalid.value.code == "invalid_input"
 
 
+def test_mcp_delegate_and_explain_respect_later_user_refusal_override(db_path):
+    db.initialize_database(db_path)
+    session = _session_record()
+    session_file = db_path.parent / "mcp_resolution.jsonl"
+    session_file.write_text("{}\n", encoding="utf-8")
+    session.session_file = str(session_file)
+    claims = [
+        _claim(
+            "claim-runtime-original",
+            "decision",
+            "the design proposed decision memory db only in mcp runtime configuration",
+            "2026-04-16T11:05:10.198Z",
+        ),
+        _claim(
+            "claim-runtime-refused",
+            "refusal",
+            "the user refused the proposal that decision memory db should only be required in the mcp server runtime configuration",
+            "2026-04-16T11:23:47.896Z",
+        ),
+        _claim(
+            "claim-install-decision",
+            "decision",
+            "the user wants decision memory db to be configured during installation as well not only at mcp runtime",
+            "2026-04-16T11:23:47.896Z",
+        ),
+        _claim(
+            "claim-installed-env",
+            "decision",
+            "use a env file under the app owned installed local folder as the production configuration source",
+            "2026-04-16T12:00:48.806Z",
+        ),
+    ]
+    spans = [
+        EvidenceSpan(
+            "span-runtime-original",
+            "",
+            "assistant",
+            16,
+            "The MCP server can require DECISION_MEMORY_DB in runtime env.",
+            "2026-04-16T11:05:10.198Z",
+        ),
+        EvidenceSpan(
+            "span-runtime-refused",
+            "",
+            "user",
+            23,
+            "No, DECISION_MEMORY_DB should be configured also when installed",
+            "2026-04-16T11:23:47.896Z",
+        ),
+        EvidenceSpan(
+            "span-install-decision",
+            "",
+            "user",
+            23,
+            "No, DECISION_MEMORY_DB should be configured also when installed",
+            "2026-04-16T11:23:47.896Z",
+        ),
+        EvidenceSpan(
+            "span-installed-env",
+            "",
+            "user",
+            27,
+            "use .env under installed folder",
+            "2026-04-16T12:00:48.806Z",
+        ),
+    ]
+    bundle = ExtractedClaimBundle(
+        claims=claims,
+        spans=spans,
+        claim_evidence={
+            "claim-runtime-original": ["span-runtime-original"],
+            "claim-runtime-refused": ["span-runtime-refused"],
+            "claim-install-decision": ["span-install-decision"],
+            "claim-installed-env": ["span-installed-env"],
+        },
+    )
+    with db.connect(db_path) as conn:
+        db.ingest_claim_bundle(conn, session, bundle)
+
+    delegate = tool_delegate_query(
+        str(db_path),
+        "Which local production configuration direction should DecisionMemory prefer?",
+        _db_config_options_json(),
+    )
+    explain = tool_explain_choice(
+        str(db_path),
+        "Which local production configuration direction should DecisionMemory prefer?",
+        _db_config_options_json(),
+    )
+
+    assert delegate["recommendation"]["choice"] == "b"
+    assert explain["choice"] == "b"
+    considered = {
+        item["option_id"]: item for item in delegate["recommendation"]["considered_options"]
+    }
+    assert considered["a"]["vetoed"] is True
+    assert considered["a"]["veto_reason"] == "later_user_refusal"
+    assert considered["a"]["veto_evidence_references"] == [
+        {
+            "claim_id": "claim-runtime-refused",
+            "span_id": "span-runtime-refused",
+            "evidence_role": "oppose",
+        }
+    ]
+
 
 def test_create_server_uses_fastmcp(populated_db):
     from decision_memory.mcp_server import create_server
+
     app = create_server(str(populated_db))
     assert app is not None
     assert app.name == "Decision Memory MCP"

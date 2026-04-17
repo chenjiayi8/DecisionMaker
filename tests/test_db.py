@@ -155,6 +155,62 @@ def test_search_claims_fallback_filters_by_project_without_path_leak(db_path):
     assert missing_results == []
 
 
+def test_load_candidate_claims_includes_evidence_order_metadata(db_path):
+    db.initialize_database(db_path)
+    session = _session("DecisionMaker", "resolution-session")
+    claim = _claim("claim-resolution")
+    claim.claim_type = "refusal"
+    claim.normalized_statement = "the user refused runtime only configuration"
+    claim.rationale_summary = "Runtime-only configuration was rejected."
+    claim.created_at = "2026-04-16T11:23:47.896Z"
+    claim.last_supported_at = "2026-04-16T11:23:47.896Z"
+    span = EvidenceSpan(
+        "span-resolution",
+        "",
+        "user",
+        23,
+        "No, DECISION_MEMORY_DB should be configured also when installed",
+        "2026-04-16T11:23:47.896Z",
+    )
+    bundle = ExtractedClaimBundle(
+        claims=[claim],
+        spans=[span],
+        claim_evidence={"claim-resolution": ["span-resolution"]},
+    )
+
+    with db.connect(db_path) as conn:
+        db.ingest_claim_bundle(conn, session, bundle)
+        candidates = db.load_candidate_claims(conn, [])
+
+    expected_source_id = db.build_source_id(
+        session.source_type,
+        session.session_id,
+        db.session_file_hash(session.session_file),
+    )
+    candidate = candidates[0]
+    assert candidate["claim_id"] == "claim-resolution"
+    assert candidate["claim_type"] == "refusal"
+    assert candidate["source_id"] == expected_source_id
+    assert candidate["project_name"] == "DecisionMaker"
+    assert candidate["created_at"] == "2026-04-16T11:23:47.896Z"
+    assert candidate["last_supported_at"] == "2026-04-16T11:23:47.896Z"
+    assert candidate["evidence_references"] == [
+        {"claim_id": "claim-resolution", "span_id": "span-resolution", "evidence_role": "support"}
+    ]
+    assert candidate["evidence"] == [
+        {
+            "claim_id": "claim-resolution",
+            "span_id": "span-resolution",
+            "evidence_role": "support",
+            "speaker": "user",
+            "message_index": 23,
+            "timestamp": "2026-04-16T11:23:47.896Z",
+            "text": "No, DECISION_MEMORY_DB should be configured also when installed",
+            "source_id": expected_source_id,
+        }
+    ]
+
+
 def test_source_persistence_search_and_duplicate_ingest_preserve_row_counts(db_path, memory_extractor):
     db.initialize_database(db_path)
     transcript = parse_claude_session("tests/fixtures/claude_session_min.jsonl")
