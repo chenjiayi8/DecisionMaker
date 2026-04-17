@@ -112,9 +112,14 @@ def parse_options_json(options_json: str) -> list[QueryOption]:
     return options
 
 
-def search_claims(db_path: str, query: str, limit: int = 20) -> dict[str, Any]:
+def search_claims(
+    db_path: str,
+    query: str,
+    limit: int = 20,
+    project: str | None = None,
+) -> dict[str, Any]:
     with db.connect(db_path) as conn:
-        return {"claims": db.search_claims(conn, query, limit)}
+        return {"claims": db.search_claims(conn, query, limit, project=project)}
 
 
 def inspect_claim(db_path: str, claim_id: str) -> dict[str, Any]:

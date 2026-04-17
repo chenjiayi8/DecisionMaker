@@ -424,6 +424,39 @@ def test_cli_explicit_db_overrides_configured_database(populated_db, capsys):
     assert output["claims"]
 
 
+def test_cli_search_claims_passes_logical_project(monkeypatch, tmp_path, capsys):
+    db_path = tmp_path / "decision-memory.db"
+    db_path.touch()
+    calls = []
+
+    def _fake_search_claims(path, query, limit, project=None):
+        calls.append((path, query, limit, project))
+        return {"claims": []}
+
+    monkeypatch.setattr(cli, "search_claims", _fake_search_claims)
+
+    assert (
+        main(
+            [
+                "search-claims",
+                "--db",
+                str(db_path),
+                "--query",
+                "sqlite",
+                "--limit",
+                "7",
+                "--project",
+                "DecisionMaker",
+            ]
+        )
+        == 0
+    )
+
+    output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert output == {"claims": []}
+    assert calls == [(db_path, "sqlite", 7, "DecisionMaker")]
+
+
 def test_cli_missing_config_for_omitted_db_is_actionable(capsys):
     assert main(["search-claims", "--query", "sqlite"]) == 2
 
