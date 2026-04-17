@@ -79,7 +79,7 @@ def _parse_session(source_type: str, path: Path):
 
 def _validate_extraction_configuration(extractor: MemoryExtractor | None) -> None:
     if extractor is None:
-        OpenAIExtractor.from_env()
+        OpenAIExtractor.validate_env()
 
 
 def _extract_job(

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from concurrent.futures import Future
 
 import pytest
 
 from decision_memory import db, service
+from decision_memory.extract import llm
+from decision_memory.extract.llm import ExtractedMemory, ExtractedMemoryBatch
 
 
 def _write_claude_session(path, messages: list[tuple[str, str]]) -> None:
@@ -62,6 +65,38 @@ class SelectiveExtractor:
         return self.successful_extractor.extract_window(window)
 
 
+class ThreadRecordingExtractor:
+    def __init__(self):
+        self.thread_ids: list[int] = []
+        self._lock = threading.Lock()
+
+    def extract_window(self, window):
+        prompt_text = window.prompt_text()
+        with self._lock:
+            self.thread_ids.append(threading.get_ident())
+        if "SESSION_B" in prompt_text:
+            statement = "Use worker-thread extraction for session B."
+        elif "SESSION_A" in prompt_text:
+            statement = "Use worker-thread extraction for session A."
+        else:
+            return ExtractedMemoryBatch(memories=[])
+        return ExtractedMemoryBatch(
+            memories=[
+                ExtractedMemory(
+                    memory_type="decision",
+                    statement=statement,
+                    proposal_summary=statement,
+                    user_stance="accepted",
+                    refusal_reason=None,
+                    user_suggested_alternative=None,
+                    evidence_message_indices=[1, 2],
+                    confidence=0.9,
+                    noise_reason=None,
+                )
+            ]
+        )
+
+
 def test_current_branch_returns_none_when_git_branch_lookup_fails(monkeypatch):
     def fail_branch_lookup(*args, **kwargs):
         return subprocess.CompletedProcess(args[0], 128, "", "fatal: not a git repository")
@@ -97,6 +132,30 @@ def test_ingest_sessions_without_dirs_still_scans_no_sources(tmp_path, memory_ex
     )
 
     assert result == {"sources": 0, "claims": 0, "spans": 0, "issues": []}
+
+
+def test_ingest_sessions_preflight_does_not_construct_openai_client_without_work(
+    tmp_path,
+    monkeypatch,
+):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    created_clients = []
+    monkeypatch.setenv("OPENAI_KEY", "preflight-key")
+
+    def _fake_openai(**kwargs):
+        created_clients.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(llm, "OpenAI", _fake_openai)
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+    )
+
+    assert result == {"sources": 0, "claims": 0, "spans": 0, "issues": []}
+    assert created_clients == []
 
 
 def test_ingest_sessions_progress_callback_counts_discovered_sessions(
@@ -202,6 +261,52 @@ def test_ingest_sessions_progress_counts_skipped_success_and_failed_sessions(tmp
     assert "selective extractor failed this session" in result["issues"][0]
     assert progress_events[-1] == (3, 3)
     assert len(progress_events) == 3
+
+
+def test_ingest_sessions_extracts_on_workers_and_persists_on_main_thread(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    _write_claude_session(
+        session_dir / "a_design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "SESSION_A should use worker-thread extraction."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    _write_claude_session(
+        session_dir / "b_design.jsonl",
+        [
+            ("user", "$brainstorming design memory extraction"),
+            ("assistant", "SESSION_B should use worker-thread extraction."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+    )
+    main_thread_id = threading.get_ident()
+    ingest_thread_ids: list[int] = []
+    original_ingest_claim_bundle = db.ingest_claim_bundle
+
+    def _assert_main_thread_ingest(*args, **kwargs):
+        ingest_thread_ids.append(threading.get_ident())
+        assert threading.get_ident() == main_thread_id
+        return original_ingest_claim_bundle(*args, **kwargs)
+
+    monkeypatch.setattr(service.db, "ingest_claim_bundle", _assert_main_thread_ingest)
+    extractor = ThreadRecordingExtractor()
+
+    result = service.ingest_sessions(
+        str(tmp_path / "decision-memory.db"),
+        claude_dir=str(session_dir),
+        extractor=extractor,
+        max_workers=2,
+    )
+
+    assert result["claims"] == 2
+    assert ingest_thread_ids == [main_thread_id, main_thread_id]
+    assert len(extractor.thread_ids) >= 2
+    assert any(thread_id != main_thread_id for thread_id in extractor.thread_ids)
 
 
 def test_ingest_sessions_skips_sessions_without_design_phase(tmp_path, memory_extractor):
