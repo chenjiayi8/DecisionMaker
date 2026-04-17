@@ -327,6 +327,32 @@ class _FakeLocalOrdinalClient:
     responses = _FakeLocalOrdinalResponses()
 
 
+class _FakeLocalZeroBasedResponses:
+    def parse(self, **kwargs):
+        class _Response:
+            output_parsed = ExtractedMemoryBatch(
+                memories=[
+                    ExtractedMemory(
+                        memory_type="decision",
+                        statement="Use raw_sql for exploratory AI queries.",
+                        proposal_summary="Use raw_sql for exploratory AI queries.",
+                        user_stance="accepted",
+                        refusal_reason=None,
+                        user_suggested_alternative=None,
+                        evidence_message_indices=[0, 2],
+                        confidence=0.88,
+                        noise_reason=None,
+                    )
+                ]
+            )
+
+        return _Response()
+
+
+class _FakeLocalZeroBasedClient:
+    responses = _FakeLocalZeroBasedResponses()
+
+
 class _FakeMixedInvalidResponses:
     def parse(self, **kwargs):
         class _Response:
@@ -424,6 +450,24 @@ def test_openai_extractor_maps_one_based_local_evidence_indices():
     result = extractor.extract_window(window)
 
     assert result.memories[0].evidence_message_indices == [318, 319]
+
+
+def test_openai_extractor_maps_zero_based_local_evidence_indices():
+    extractor = OpenAIExtractor(client=_FakeLocalZeroBasedClient(), model="gpt-5.4-mini")
+    messages = _transcript(
+        [
+            ("user", "How should we query ad hoc data?"),
+            ("assistant", "Use raw_sql for exploratory AI queries."),
+            ("user", "yes"),
+        ]
+    ).messages
+    for offset, message in enumerate(messages, start=318):
+        message.message_index = offset
+    window = DialogueWindow(window_id="318-319-320", messages=messages)
+
+    result = extractor.extract_window(window)
+
+    assert result.memories[0].evidence_message_indices == [318, 320]
 
 
 def test_openai_extractor_discards_partly_unmappable_local_evidence_indices():
