@@ -125,10 +125,39 @@ def ingest_sessions(
             warning_callback(issue)
 
     worker_count = max(1, max_workers)
+    pending_limit = worker_count * 2
     extractor_lock = Lock()
     with db.connect(db_path) as conn:
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
-            future_to_job: dict[Future[ExtractionSuccess], ExtractionJob] = {}
+            pending_jobs: dict[Future[ExtractionSuccess], ExtractionJob] = {}
+
+            def drain_pending_jobs() -> None:
+                nonlocal pending_jobs
+                for future in as_completed(pending_jobs):
+                    job = pending_jobs[future]
+                    try:
+                        success = future.result()
+                    except Exception as exc:
+                        issue = f"ingest failed for {job.path}: {exc}"
+                        record_issue(issue)
+                        append_jsonl_event(
+                            session_failure_event(transcript=job.transcript, phase=job.phase, error=exc),
+                            log_path=log_path,
+                        )
+                    else:
+                        counts = db.ingest_claim_bundle(
+                            conn,
+                            success.job.transcript.session,
+                            success.bundle,
+                            phase_window=success.job.phase,
+                        )
+                        totals["sources"] += counts["sources"]
+                        totals["claims"] += counts["claims"]
+                        totals["spans"] += counts["spans"]
+                    finally:
+                        record_progress()
+                pending_jobs = {}
+
             for source_type, path in session_files:
                 try:
                     transcript = _parse_session(source_type, path)
@@ -151,30 +180,12 @@ def ingest_sessions(
                     phase=phase,
                     phase_transcript=phase_transcript,
                 )
-                future_to_job[executor.submit(_extract_job, job, extractor, extractor_lock)] = job
+                pending_jobs[executor.submit(_extract_job, job, extractor, extractor_lock)] = job
+                if len(pending_jobs) >= pending_limit:
+                    drain_pending_jobs()
 
-            for future in as_completed(future_to_job):
-                job = future_to_job[future]
-                try:
-                    success = future.result()
-                    counts = db.ingest_claim_bundle(
-                        conn,
-                        success.job.transcript.session,
-                        success.bundle,
-                        phase_window=success.job.phase,
-                    )
-                    totals["sources"] += counts["sources"]
-                    totals["claims"] += counts["claims"]
-                    totals["spans"] += counts["spans"]
-                except Exception as exc:
-                    issue = f"ingest failed for {job.path}: {exc}"
-                    record_issue(issue)
-                    append_jsonl_event(
-                        session_failure_event(transcript=job.transcript, phase=job.phase, error=exc),
-                        log_path=log_path,
-                    )
-                finally:
-                    record_progress()
+            if pending_jobs:
+                drain_pending_jobs()
     return totals
 
 
