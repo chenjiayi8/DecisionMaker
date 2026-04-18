@@ -145,4 +145,50 @@ Current query-only MCP tools:
 - `delegate_query_tool(question, options_json)`
 - `explain_choice_tool(question, options_json)`
 
+### Decision tool response contract
+
+`delegate_query_tool` and `explain_choice_tool` return recommendations backed by public evidence references.
+
+`evidence_references` is a capped, decisive evidence sample, not a complete evidence dump. Use `evidence_total` to see how many matching evidence references existed before capping, and `evidence_truncated` to see whether the public list was capped.
+
+Each evidence reference contains:
+
+- `claim_id`
+- `span_id`
+- `evidence_role`
+
+`evidence_role` values are:
+
+- `support` — supports the selected option or a considered option.
+- `oppose` — opposes an option. Top-level `oppose` references may appear when they explain a veto or hard override of a losing option.
+
+Do not assume top-level `evidence_references` only support the winning option. Treat them as the evidence sample that explains the recommendation, and inspect `evidence_role` before displaying or interpreting each reference.
+
+`delegate_query_tool` returns:
+
+- `rewrite`
+- `recommendation.choice` — selected `option_id`, or `null` when no option has enough supporting evidence.
+- `recommendation.confidence`
+- `recommendation.reason`
+- `recommendation.evidence_references`
+- `recommendation.evidence_total`
+- `recommendation.evidence_truncated`
+- `recommendation.considered_options[]`
+
+Each `recommendation.considered_options[]` item includes:
+
+- `option_id`
+- `label`
+- `score`
+- `evidence_references`
+- `evidence_total`
+- `evidence_truncated`
+- `vetoed`
+- `veto_reason` — `later_user_refusal` when vetoed, otherwise `null`.
+- `veto_evidence_references`
+- `veto_evidence_total`
+- `veto_evidence_truncated`
+
+`explain_choice_tool` returns `choice` (selected `option_id`, or `null` when no option has enough supporting evidence), `confidence`, `reason`, a human-readable `explanation`, and the same top-level capped evidence summary: `evidence_references`, `evidence_total`, and `evidence_truncated`.
+
 Multiple MCP clients can each launch their own `stdio` process with `decision-memory-mcp`; those processes share the same configured SQLite DB when they read the same `~/.local/share/decision-memory/.env`.
