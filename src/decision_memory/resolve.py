@@ -397,12 +397,6 @@ def _latest_explicit_user_event(events: list[StanceEvent]) -> StanceEvent | None
     return sorted(latest_events, key=_event_sort_key)[-1]
 
 
-def _dedup_refs(refs: list[dict[str, str]]) -> list[dict[str, str]]:
-    dedup = {(ref["claim_id"], ref["span_id"], ref["evidence_role"]): ref for ref in refs}
-    return sorted(
-        dedup.values(), key=lambda ref: (ref["claim_id"], ref["span_id"], ref["evidence_role"])
-    )
-
 
 def _public_event_sort_key(event: StanceEvent) -> tuple:
     claim_type_rank = {
