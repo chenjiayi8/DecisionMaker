@@ -1,5 +1,5 @@
 from decision_memory.models import QueryOption
-from decision_memory.resolve import resolve_options
+from decision_memory.resolve import MAX_PUBLIC_EVIDENCE_REFS, resolve_options
 from decision_memory.rewrite import rewrite_query
 
 
@@ -551,3 +551,76 @@ def test_unknown_claim_type_does_not_count_as_supporting_evidence():
     assert recommendation.choice is None
     assert recommendation.reason == "no_supporting_claims"
     assert recommendation.considered_options[0]["evidence_references"] == []
+
+
+def test_resolver_compacts_public_evidence_and_reports_full_count():
+    options = [_option("a", "SQLite Local", ["sqlite", "local"])]
+    rewrite = rewrite_query("Which local sqlite storage should we use?", options)
+    candidate_claims = [
+        _candidate(
+            f"claim-sqlite-{index}",
+            f"the user prefers sqlite local storage evidence item {index}",
+            message_index=index,
+            timestamp=f"2026-04-16T00:00:{index:02d}.000Z",
+        )
+        for index in range(MAX_PUBLIC_EVIDENCE_REFS + 3)
+    ]
+
+    recommendation = resolve_options(rewrite, options, candidate_claims)
+
+    assert recommendation.choice == "a"
+    assert recommendation.evidence_total == MAX_PUBLIC_EVIDENCE_REFS + 3
+    assert recommendation.evidence_truncated is True
+    assert len(recommendation.evidence_references) == MAX_PUBLIC_EVIDENCE_REFS
+    considered = recommendation.considered_options[0]
+    assert considered["evidence_total"] == MAX_PUBLIC_EVIDENCE_REFS + 3
+    assert considered["evidence_truncated"] is True
+    assert len(considered["evidence_references"]) == MAX_PUBLIC_EVIDENCE_REFS
+
+
+def test_hard_override_public_evidence_leads_with_veto_reference():
+    options = _db_config_options()
+    rewrite = rewrite_query(
+        "Which local production configuration direction should DecisionMemory prefer?", options
+    )
+    candidate_claims = [
+        _candidate(
+            "claim-runtime-refused",
+            "the user refused the proposal that decision memory db should only be required in the mcp server runtime configuration",
+            claim_type="refusal",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="No, DECISION_MEMORY_DB should be configured also when installed",
+        ),
+        _candidate(
+            "claim-install-decision",
+            "the user wants decision memory db to be configured during installation as well not only at mcp runtime",
+            claim_type="decision",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="No, DECISION_MEMORY_DB should be configured also when installed",
+        ),
+        _candidate(
+            "claim-installed-env",
+            "use a env file under the app owned installed local folder as the production configuration source",
+            claim_type="decision",
+            message_index=27,
+            timestamp="2026-04-16T12:00:48.806Z",
+            evidence_text="use .env under installed folder",
+        ),
+    ]
+
+    recommendation = resolve_options(rewrite, options, candidate_claims)
+
+    assert recommendation.choice == "b"
+    assert recommendation.reason == "supported_by_evidence_with_hard_override"
+    assert recommendation.evidence_references[0] == {
+        "claim_id": "claim-runtime-refused",
+        "span_id": "span-claim-runtime-refused",
+        "evidence_role": "oppose",
+    }
+    assert any(
+        ref["claim_id"] == "claim-install-decision"
+        and ref["evidence_role"] == "support"
+        for ref in recommendation.evidence_references
+    )
