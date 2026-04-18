@@ -200,6 +200,7 @@ def test_mcp_delegate_and_explain_respect_later_user_refusal_override(db_path):
     assert "installed local config" in explain["explanation"].lower()
     assert "vetoed" in explain["explanation"].lower()
     assert explain["evidence_total"] >= len(explain["evidence_references"])
+    assert isinstance(explain["evidence_total"], int)
     assert isinstance(explain["evidence_truncated"], bool)
     considered = {
         item["option_id"]: item for item in delegate["recommendation"]["considered_options"]
