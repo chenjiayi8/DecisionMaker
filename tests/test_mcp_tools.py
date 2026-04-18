@@ -77,7 +77,15 @@ def test_mcp_handlers_return_stable_fields(populated_db, options_json):
     delegate = tool_delegate_query(str(populated_db), "Which storage should we use?", options_json)
     assert set(delegate.keys()) == {"rewrite", "recommendation"}
     explain = tool_explain_choice(str(populated_db), "Which storage should we use?", options_json)
-    assert set(explain.keys()) == {"choice", "confidence", "reason", "evidence_references"}
+    assert set(explain.keys()) == {
+        "choice",
+        "confidence",
+        "reason",
+        "explanation",
+        "evidence_references",
+        "evidence_total",
+        "evidence_truncated",
+    }
 
 
 def test_mcp_search_claims_accepts_project_filter(populated_db):
@@ -189,6 +197,10 @@ def test_mcp_delegate_and_explain_respect_later_user_refusal_override(db_path):
 
     assert delegate["recommendation"]["choice"] == "b"
     assert explain["choice"] == "b"
+    assert "installed local config" in explain["explanation"].lower()
+    assert "vetoed" in explain["explanation"].lower()
+    assert explain["evidence_total"] >= len(explain["evidence_references"])
+    assert isinstance(explain["evidence_truncated"], bool)
     considered = {
         item["option_id"]: item for item in delegate["recommendation"]["considered_options"]
     }
@@ -201,6 +213,56 @@ def test_mcp_delegate_and_explain_respect_later_user_refusal_override(db_path):
             "evidence_role": "oppose",
         }
     ]
+
+
+def test_mcp_delegate_and_explain_return_compact_evidence(db_path):
+    db.initialize_database(db_path)
+    session = _session_record()
+    session_file = db_path.parent / "mcp_compact_resolution.jsonl"
+    session_file.write_text("{}\n", encoding="utf-8")
+    session.session_file = str(session_file)
+    claims = [
+        _claim(
+            f"claim-sqlite-{index}",
+            "decision",
+            f"the user prefers sqlite local storage evidence item {index}",
+            f"2026-04-16T00:00:{index:02d}.000Z",
+        )
+        for index in range(8)
+    ]
+    spans = [
+        EvidenceSpan(
+            f"span-sqlite-{index}",
+            "",
+            "user",
+            index,
+            f"sqlite local evidence item {index}",
+            f"2026-04-16T00:00:{index:02d}.000Z",
+        )
+        for index in range(8)
+    ]
+    bundle = ExtractedClaimBundle(
+        claims=claims,
+        spans=spans,
+        claim_evidence={
+            f"claim-sqlite-{index}": [f"span-sqlite-{index}"] for index in range(8)
+        },
+    )
+    with db.connect(db_path) as conn:
+        db.ingest_claim_bundle(conn, session, bundle)
+
+    options_json = '[{"option_id":"a","label":"SQLite Local","features":["sqlite","local"]}]'
+    delegate = tool_delegate_query(str(db_path), "Which sqlite local storage should we use?", options_json)
+    explain = tool_explain_choice(str(db_path), "Which sqlite local storage should we use?", options_json)
+
+    recommendation = delegate["recommendation"]
+    assert recommendation["choice"] == "a"
+    assert len(recommendation["evidence_references"]) == 5
+    assert recommendation["evidence_total"] == 8
+    assert recommendation["evidence_truncated"] is True
+    assert len(explain["evidence_references"]) == 5
+    assert explain["evidence_total"] == 8
+    assert explain["evidence_truncated"] is True
 
 
 def test_create_server_uses_fastmcp(populated_db):
