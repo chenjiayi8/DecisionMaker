@@ -248,6 +248,38 @@ def delegate_query(db_path: str, question: str, options: list[QueryOption]) -> d
     return {"rewrite": to_dict(rewrite), "recommendation": to_dict(recommendation)}
 
 
+def _choice_label(recommendation: dict[str, Any]) -> str:
+    choice = recommendation.get("choice")
+    for item in recommendation.get("considered_options", []):
+        if item.get("option_id") == choice:
+            return str(item.get("label") or choice)
+    return str(choice or "no option")
+
+
+def _vetoed_labels(recommendation: dict[str, Any]) -> list[str]:
+    return [
+        str(item.get("label") or item.get("option_id"))
+        for item in recommendation.get("considered_options", [])
+        if item.get("vetoed")
+    ]
+
+
+def _build_choice_explanation(recommendation: dict[str, Any]) -> str:
+    choice = recommendation.get("choice")
+    if choice is None:
+        return "No option has enough supporting decision memory evidence to recommend a choice."
+    label = _choice_label(recommendation)
+    reason = str(recommendation.get("reason") or "")
+    vetoed = _vetoed_labels(recommendation)
+    if reason == "supported_by_evidence_with_hard_override" and vetoed:
+        veto_text = ", ".join(vetoed)
+        return (
+            f"Choose {label} because it has active supporting evidence and later user "
+            f"evidence vetoed {veto_text}."
+        )
+    return f"Choose {label} because it has the strongest active supporting decision memory evidence."
+
+
 def explain_choice(db_path: str, question: str, options: list[QueryOption]) -> dict[str, Any]:
     result = delegate_query(db_path, question, options)
     recommendation = result["recommendation"]
@@ -255,5 +287,8 @@ def explain_choice(db_path: str, question: str, options: list[QueryOption]) -> d
         "choice": recommendation["choice"],
         "confidence": recommendation["confidence"],
         "reason": recommendation["reason"],
+        "explanation": _build_choice_explanation(recommendation),
         "evidence_references": recommendation["evidence_references"],
+        "evidence_total": recommendation["evidence_total"],
+        "evidence_truncated": recommendation["evidence_truncated"],
     }
