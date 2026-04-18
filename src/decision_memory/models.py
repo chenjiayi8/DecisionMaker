@@ -99,6 +99,8 @@ class Recommendation:
     reason: str
     evidence_references: list[dict[str, str]]
     considered_options: list[dict[str, Any]]
+    evidence_total: int = 0
+    evidence_truncated: bool = False
 
 
 def stable_id(*parts: object) -> str:
