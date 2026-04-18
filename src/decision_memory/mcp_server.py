@@ -3,6 +3,7 @@ from __future__ import annotations
 from .service import (
     delegate_query,
     explain_choice,
+    ingest_single_session,
     inspect_claim,
     parse_options_json,
     search_claims,
@@ -41,6 +42,23 @@ def tool_explain_choice(db_path: str, question: str, options_json: str) -> dict:
     return explain_choice(db_path, question, parse_options_json(options_json))
 
 
+def tool_ingest(
+    db_path: str,
+    filepath: str | None = None,
+    content: str | None = None,
+    source_type: str | None = None,
+    extractor=None,
+) -> dict:
+    """Ingest one Claude or Codex JSONL session from a filepath or inline content."""
+    return ingest_single_session(
+        db_path,
+        filepath=filepath,
+        content=content,
+        source_type=source_type,
+        extractor=extractor,
+    )
+
+
 def create_server(db_path: str):
     if FastMCP is None:
         raise RuntimeError("mcp dependency is required to run the MCP server")
@@ -63,6 +81,25 @@ def create_server(db_path: str):
         should share the same project memory.
         """
         return tool_search_claims(db_path, query, limit, project=project)
+
+    @app.tool()
+    def ingest_tool(
+        filepath: str | None = None,
+        content: str | None = None,
+        source_type: str | None = None,
+    ) -> dict:
+        """Ingest one Claude or Codex JSONL session.
+
+        Provide exactly one of filepath or content. source_type may be "claude"
+        or "codex"; omit it to auto-detect the JSONL session format. This tool
+        may call the configured extraction provider, unlike query-only read tools.
+        """
+        return tool_ingest(
+            db_path,
+            filepath=filepath,
+            content=content,
+            source_type=source_type,
+        )
 
     @app.tool()
     def inspect_claim_tool(claim_id: str) -> dict:

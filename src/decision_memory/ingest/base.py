@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from decision_memory.discovery import describe_session
+from decision_memory.discovery import RowInput, describe_session, describe_session_from_rows
 from decision_memory.models import Transcript
 
 TEXT_PART_TYPES = {"text", "input_text", "output_text"}
@@ -62,10 +63,23 @@ def coerce_text(content: Any) -> str:
     return ""
 
 
+def inline_session_file(source_type: str, content_hash: str) -> str:
+    return f"inline://decision-memory-mcp/{source_type}/{content_hash}.jsonl"
+
+
 def build_transcript(path: Path, source_type: str) -> Transcript:
     session = describe_session(path, source_type)
     return Transcript(session=session, messages=[], issues=[])
 
 
-def append_issue(transcript: Transcript, path: Path, line_number: int, message: str) -> None:
+def build_transcript_from_rows(
+    rows: Iterable[RowInput],
+    source_type: str,
+    session_file: Path | str,
+) -> Transcript:
+    session = describe_session_from_rows(rows, source_type, session_file)
+    return Transcript(session=session, messages=[], issues=[])
+
+
+def append_issue(transcript: Transcript, path: Path | str, line_number: int, message: str) -> None:
     transcript.issues.append(f"{path}:{line_number}: {message}")

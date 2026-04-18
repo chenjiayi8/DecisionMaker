@@ -8,6 +8,7 @@ from decision_memory import db
 from decision_memory.extract.claims import extract_claims
 from decision_memory.extract.phases import PhaseWindow
 from decision_memory.ingest import parse_claude_session
+from decision_memory.ingest.base import inline_session_file
 from decision_memory.models import (
     EvidenceSpan,
     ExtractedClaim,
@@ -210,6 +211,48 @@ def test_load_candidate_claims_includes_evidence_order_metadata(db_path):
         }
     ]
 
+
+
+
+def test_upsert_source_uses_explicit_hash_for_inline_session_file(db_path):
+    db.initialize_database(db_path)
+    session = _session("DecisionMaker", "inline-source")
+    explicit_hash = "a" * 64
+    session.session_file = inline_session_file(session.source_type, explicit_hash)
+
+    with db.connect(db_path) as conn:
+        source_id = db.upsert_source(conn, session, session_file_hash=explicit_hash)
+        row = conn.execute("SELECT * FROM sources WHERE source_id = ?", (source_id,)).fetchone()
+
+    assert source_id == db.build_source_id(session.source_type, session.session_id, explicit_hash)
+    assert row["session_file"] == session.session_file
+    assert row["session_file_hash"] == explicit_hash
+
+
+def test_ingest_claim_bundle_uses_explicit_hash_for_inline_session_file(db_path):
+    db.initialize_database(db_path)
+    session = _session("DecisionMaker", "inline-bundle")
+    explicit_hash = "b" * 64
+    session.session_file = inline_session_file(session.source_type, explicit_hash)
+    claim = _claim("inline-claim")
+    span = EvidenceSpan("inline-span", "", "assistant", 0, "Use inline sessions.", None)
+    bundle = ExtractedClaimBundle(
+        claims=[claim],
+        spans=[span],
+        claim_evidence={"inline-claim": ["inline-span"]},
+    )
+
+    with db.connect(db_path) as conn:
+        counts = db.ingest_claim_bundle(conn, session, bundle, session_file_hash=explicit_hash)
+        source = conn.execute("SELECT * FROM sources").fetchone()
+        persisted_span = conn.execute("SELECT * FROM evidence_spans").fetchone()
+
+    expected_source_id = db.build_source_id(session.source_type, session.session_id, explicit_hash)
+    assert counts == {"sources": 1, "claims": 1, "spans": 1}
+    assert source["source_id"] == expected_source_id
+    assert source["session_file"] == session.session_file
+    assert source["session_file_hash"] == explicit_hash
+    assert persisted_span["source_id"] == expected_source_id
 
 def test_source_persistence_search_and_duplicate_ingest_preserve_row_counts(db_path, memory_extractor):
     db.initialize_database(db_path)

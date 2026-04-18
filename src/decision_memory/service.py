@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from collections.abc import Callable
@@ -10,13 +11,26 @@ from threading import Lock
 from typing import Any
 
 from . import db
-from .discovery import describe_session, discover_session_files
+from .discovery import (
+    describe_session,
+    detect_source_type_from_rows,
+    discover_session_files,
+    iter_jsonl,
+    iter_jsonl_content,
+)
 from .extract.claims import extract_claims
 from .extract.llm import MemoryExtractor, OpenAIExtractor
 from .extract.phases import PhaseWindow, detect_design_phase, slice_transcript_to_phase
-from .ingest import parse_claude_session, parse_codex_session
+from .ingest import (
+    parse_claude_session,
+    parse_claude_session_content,
+    parse_codex_session,
+    parse_codex_session_content,
+)
+from .ingest.base import inline_session_file
 from .ingest_logging import (
     append_jsonl_event,
+    default_ingest_log_path,
     session_failure_event,
     transcript_issue_event,
 )
@@ -26,6 +40,7 @@ from .rewrite import rewrite_query
 
 ProgressCallback = Callable[[int, int], None]
 WarningCallback = Callable[[str], None]
+SUPPORTED_SOURCE_TYPES = {"claude", "codex"}
 
 
 @dataclass(slots=True)
@@ -34,6 +49,8 @@ class ExtractionJob:
     transcript: Transcript
     phase: PhaseWindow
     phase_transcript: Transcript
+    session_file_hash: str | None = None
+    source_scoped_claim_ids: bool = False
 
 
 @dataclass(slots=True)
@@ -81,6 +98,69 @@ def _parse_session(source_type: str, path: Path):
     raise db.ValidationError(f"unsupported source_type {source_type}")
 
 
+def _validate_source_type(source_type: str | None) -> str | None:
+    if source_type is None:
+        return None
+    if source_type not in SUPPORTED_SOURCE_TYPES:
+        raise db.ValidationError(f"unsupported source_type {source_type}")
+    return source_type
+
+
+def _compact_ingest_result(
+    result: dict[str, Any],
+    *,
+    include_issues: bool = False,
+    log_path: str | Path | None = None,
+) -> dict[str, Any]:
+    payload = dict(result)
+    issues = list(payload.pop("issues", []))
+    payload["issue_count"] = len(issues)
+    payload["issues_omitted"] = 0 if include_issues else len(issues)
+    payload["log_path"] = str(Path(log_path) if log_path is not None else default_ingest_log_path())
+    if include_issues:
+        payload["issues"] = issues
+    return payload
+
+
+def _parse_single_session_input(
+    *,
+    filepath: str | None,
+    content: str | None,
+    source_type: str | None,
+) -> tuple[Transcript, str]:
+    has_filepath = filepath is not None and filepath != ""
+    has_content = content is not None and content != ""
+    if has_filepath == has_content:
+        raise db.ValidationError("exactly one of filepath or content is required")
+
+    explicit_source_type = _validate_source_type(source_type)
+    if has_filepath:
+        path = Path(str(filepath)).expanduser()
+        if not path.exists() or not path.is_file():
+            raise db.ValidationError(f"session filepath does not exist or is not a file: {path}")
+        rows = list(iter_jsonl(path))
+        resolved_source_type = explicit_source_type or detect_source_type_from_rows(rows)
+        try:
+            transcript = _parse_session(resolved_source_type, path)
+        except ValueError as exc:
+            raise db.ValidationError(str(exc)) from exc
+        return transcript, db.session_file_hash(path)
+
+    assert content is not None
+    content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    rows = list(iter_jsonl_content(content))
+    resolved_source_type = explicit_source_type or detect_source_type_from_rows(rows)
+    session_file = inline_session_file(resolved_source_type, content_hash)
+    try:
+        if resolved_source_type == "claude":
+            return parse_claude_session_content(content, session_file=session_file), content_hash
+        if resolved_source_type == "codex":
+            return parse_codex_session_content(content, session_file=session_file), content_hash
+    except ValueError as exc:
+        raise db.ValidationError(str(exc)) from exc
+    raise db.ValidationError(f"unsupported source_type {resolved_source_type}")
+
+
 def _validate_extraction_configuration(extractor: MemoryExtractor | None) -> None:
     if extractor is None:
         OpenAIExtractor.validate_env()
@@ -93,10 +173,111 @@ def _extract_job(
 ) -> ExtractionSuccess:
     if extractor is not None:
         with extractor_lock:
-            bundle = extract_claims(job.phase_transcript, extractor=extractor, phase_window=job.phase)
+            bundle = extract_claims(
+                job.phase_transcript,
+                extractor=extractor,
+                phase_window=job.phase,
+                session_file_hash_override=job.session_file_hash,
+                source_scoped_claim_ids=job.source_scoped_claim_ids,
+            )
     else:
-        bundle = extract_claims(job.phase_transcript, phase_window=job.phase)
+        bundle = extract_claims(
+            job.phase_transcript,
+            phase_window=job.phase,
+            session_file_hash_override=job.session_file_hash,
+            source_scoped_claim_ids=job.source_scoped_claim_ids,
+        )
     return ExtractionSuccess(job=job, bundle=bundle)
+
+
+def _ingest_transcript_phase(
+    conn,
+    *,
+    transcript: Transcript,
+    session_file_hash: str | None = None,
+    extractor: MemoryExtractor | None = None,
+    log_path: str | Path | None = None,
+    warning_callback: WarningCallback | None = None,
+) -> dict[str, Any]:
+    totals: dict[str, Any] = {"sources": 0, "claims": 0, "spans": 0, "issues": []}
+
+    def record_issue(issue: str) -> None:
+        totals["issues"].append(issue)
+        if warning_callback is not None:
+            warning_callback(issue)
+
+    totals["issues"].extend(transcript.issues)
+    for issue in transcript.issues:
+        append_jsonl_event(
+            transcript_issue_event(transcript=transcript, issue=issue),
+            log_path=log_path,
+        )
+
+    phase = detect_design_phase(transcript)
+    if phase is None:
+        totals.update({
+            "source_type": transcript.session.source_type,
+            "session_id": transcript.session.session_id,
+            "session_file": transcript.session.session_file,
+            "phase": None,
+            "skipped": False,
+        })
+        return totals
+
+    source_id = db.source_id_for_session(transcript.session, session_file_hash)
+    if db.extraction_phase_exists(conn, source_id, phase):
+        totals.update({
+            "source_type": transcript.session.source_type,
+            "session_id": transcript.session.session_id,
+            "session_file": transcript.session.session_file,
+            "phase": phase.phase,
+            "skipped": True,
+        })
+        return totals
+
+    phase_transcript = slice_transcript_to_phase(transcript, phase)
+    job = ExtractionJob(
+        path=Path(transcript.session.session_file),
+        transcript=transcript,
+        phase=phase,
+        phase_transcript=phase_transcript,
+        session_file_hash=session_file_hash,
+        source_scoped_claim_ids=True,
+    )
+    try:
+        success = _extract_job(job, extractor, Lock())
+        counts = db.ingest_claim_bundle(
+            conn,
+            success.job.transcript.session,
+            success.bundle,
+            phase_window=success.job.phase,
+            session_file_hash=session_file_hash,
+        )
+    except Exception as exc:
+        conn.rollback()
+        issue = f"ingest failed for {transcript.session.session_file}: {exc}"
+        record_issue(issue)
+        append_jsonl_event(
+            session_failure_event(
+                transcript=transcript,
+                phase=phase,
+                error=exc,
+            ),
+            log_path=log_path,
+        )
+    else:
+        totals["sources"] += counts["sources"]
+        totals["claims"] += counts["claims"]
+        totals["spans"] += counts["spans"]
+
+    totals.update({
+        "source_type": transcript.session.source_type,
+        "session_id": transcript.session.session_id,
+        "session_file": transcript.session.session_file,
+        "phase": phase.phase,
+        "skipped": False,
+    })
+    return totals
 
 
 def ingest_sessions(
@@ -201,6 +382,40 @@ def ingest_sessions(
             if pending_jobs:
                 drain_pending_jobs()
     return totals
+
+
+def ingest_single_session(
+    db_path: str,
+    *,
+    filepath: str | None = None,
+    content: str | None = None,
+    source_type: str | None = None,
+    extractor: MemoryExtractor | None = None,
+    warning_callback: WarningCallback | None = None,
+    log_path: str | Path | None = None,
+    include_issues: bool = False,
+) -> dict[str, Any]:
+    _validate_extraction_configuration(extractor)
+    db.initialize_database(db_path)
+    transcript, session_file_hash = _parse_single_session_input(
+        filepath=filepath,
+        content=content,
+        source_type=source_type,
+    )
+    with db.connect(db_path) as conn:
+        result = _ingest_transcript_phase(
+            conn,
+            transcript=transcript,
+            session_file_hash=session_file_hash,
+            extractor=extractor,
+            warning_callback=warning_callback,
+            log_path=log_path,
+        )
+    return _compact_ingest_result(
+        result,
+        include_issues=include_issues,
+        log_path=log_path,
+    )
 
 
 def parse_options_json(options_json: str) -> list[QueryOption]:

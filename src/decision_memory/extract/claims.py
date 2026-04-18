@@ -171,13 +171,16 @@ def _claim_for_aggregate(
     aggregate: ClaimAggregate,
     spans_by_id: dict[str, EvidenceSpan],
     phase_window: PhaseWindow | None,
+    source_id: str,
+    source_scoped_claim_ids: bool = False,
 ) -> ExtractedClaim:
     memory_type, normalized_statement = key
     sorted_span_ids = _sorted_span_ids(aggregate, spans_by_id)
     evidence_spans = [spans_by_id[span_id] for span_id in sorted_span_ids]
     evidence_message_indices = [span.message_index for span in evidence_spans]
+    claim_scope = source_id if source_scoped_claim_ids else transcript.session.session_id
     return ExtractedClaim(
-        claim_id=stable_id(transcript.session.session_id, memory_type, normalized_statement),
+        claim_id=stable_id(claim_scope, memory_type, normalized_statement),
         claim_type=memory_type,
         subject="frank",
         predicate=memory_type,
@@ -263,9 +266,11 @@ def extract_claims(
     extractor: MemoryExtractor | None = None,
     min_confidence: float = MIN_CONFIDENCE,
     phase_window: PhaseWindow | None = None,
+    session_file_hash_override: str | None = None,
+    source_scoped_claim_ids: bool = False,
 ) -> ExtractedClaimBundle:
     active_extractor = extractor or OpenAIExtractor.from_env()
-    file_hash = session_file_hash(transcript.session.session_file)
+    file_hash = session_file_hash_override or session_file_hash(transcript.session.session_file)
     source_id = build_source_id(
         transcript.session.source_type, transcript.session.session_id, file_hash
     )
@@ -310,7 +315,15 @@ def extract_claims(
         span_ids = _sorted_span_ids(aggregate, spans_by_id)
         if not span_ids:
             raise ValidationError("extracted memory requires at least one evidence span")
-        claim = _claim_for_aggregate(transcript, key, aggregate, spans_by_id, phase_window)
+        claim = _claim_for_aggregate(
+            transcript,
+            key,
+            aggregate,
+            spans_by_id,
+            phase_window,
+            source_id,
+            source_scoped_claim_ids=source_scoped_claim_ids,
+        )
         claims.append(claim)
         claim_evidence[claim.claim_id] = span_ids
         used_span_ids.update(span_ids)
