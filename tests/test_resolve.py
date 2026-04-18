@@ -624,3 +624,52 @@ def test_hard_override_public_evidence_leads_with_veto_reference():
         and ref["evidence_role"] == "support"
         for ref in recommendation.evidence_references
     )
+
+
+def test_duplicate_veto_evidence_counts_once_in_recommendation_summary():
+    options = _db_config_options() + [
+        _option(
+            "c",
+            "MCP runtime only",
+            ["Require DECISION_MEMORY_DB only in MCP server runtime configuration"],
+        )
+    ]
+    rewrite = rewrite_query(
+        "Which local production configuration direction should DecisionMemory prefer?", options
+    )
+    candidate_claims = [
+        _candidate(
+            "claim-runtime-refused",
+            "the user refused the proposal that decision memory db should only be required in the mcp server runtime configuration",
+            claim_type="refusal",
+            message_index=23,
+            timestamp="2026-04-16T11:23:47.896Z",
+            evidence_text="No, DECISION_MEMORY_DB should be configured also when installed",
+        ),
+        _candidate(
+            "claim-install-decision",
+            "the user selected installed local config for decision memory db configuration",
+            claim_type="decision",
+            message_index=24,
+            timestamp="2026-04-16T11:24:47.896Z",
+            evidence_text="Use installed local config for DECISION_MEMORY_DB.",
+        ),
+    ]
+
+    recommendation = resolve_options(rewrite, options, candidate_claims)
+
+    assert recommendation.choice == "b"
+    assert recommendation.evidence_total == 2
+    assert recommendation.evidence_truncated is False
+    assert recommendation.evidence_references == [
+        {
+            "claim_id": "claim-runtime-refused",
+            "span_id": "span-claim-runtime-refused",
+            "evidence_role": "oppose",
+        },
+        {
+            "claim_id": "claim-install-decision",
+            "span_id": "span-claim-install-decision",
+            "evidence_role": "support",
+        },
+    ]
