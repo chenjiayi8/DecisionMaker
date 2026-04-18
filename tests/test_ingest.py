@@ -1,6 +1,24 @@
 from pathlib import Path
 
-from decision_memory.ingest import parse_claude_session, parse_codex_session
+import pytest
+
+from decision_memory import db
+from decision_memory.discovery import (
+    describe_session_from_rows,
+    detect_source_type_from_rows,
+    iter_jsonl,
+    iter_jsonl_content,
+    read_session_metadata_from_rows,
+)
+from decision_memory.ingest import (
+    parse_claude_session,
+    parse_claude_session_content,
+    parse_claude_session_rows,
+    parse_codex_session,
+    parse_codex_session_content,
+    parse_codex_session_rows,
+)
+from decision_memory.ingest.base import inline_session_file
 
 
 def test_claude_and_codex_sessions_normalize_into_one_transcript_shape():
@@ -95,3 +113,82 @@ def test_empty_text_messages_are_recorded_as_issues(tmp_path: Path):
     assert len(codex.issues) == 2
     assert all("skipped empty message content" in issue for issue in claude.issues)
     assert all("skipped empty response_item content" in issue for issue in codex.issues)
+
+
+
+def test_iter_jsonl_content_matches_path_row_validation(tmp_path: Path):
+    content = "\n".join([
+        "",
+        '{"ok": true}',
+        "{not-json}",
+        '["not", "object"]',
+        '{"type": "response_item"}',
+        "",
+    ])
+    path = tmp_path / "rows.jsonl"
+    path.write_text(content, encoding="utf-8")
+
+    assert list(iter_jsonl_content(content)) == list(iter_jsonl(path)) == [
+        (2, {"ok": True}, None),
+        (3, None, "json decode error: Expecting property name enclosed in double quotes"),
+        (4, None, "row is not an object"),
+        (5, {"type": "response_item"}, None),
+    ]
+
+
+def test_detect_source_type_from_rows_accepts_codex_claude_and_rejects_unknown_or_mixed():
+    codex_rows = list(iter_jsonl_content('{"type":"session_meta","payload":{"cwd":"/tmp/demo"}}'))
+    claude_rows = list(iter_jsonl_content(
+        '{"type":"user","message":{"content":"hi"},"cwd":"/tmp/demo","sessionId":"s1"}'
+    ))
+
+    assert detect_source_type_from_rows(codex_rows) == "codex"
+    assert detect_source_type_from_rows(claude_rows) == "claude"
+
+    with pytest.raises(db.ValidationError, match="could not detect session source_type"):
+        detect_source_type_from_rows([{"type": "other"}])
+    with pytest.raises(db.ValidationError, match="ambiguous session source_type"):
+        detect_source_type_from_rows([*codex_rows, *claude_rows])
+
+
+def test_metadata_and_describe_session_from_rows_preserve_path_wrapper_behavior():
+    path = Path("tests/fixtures/codex_session_min.jsonl")
+    rows = list(iter_jsonl(path))
+
+    metadata = read_session_metadata_from_rows(rows, "codex", path)
+    session = describe_session_from_rows(rows, "codex", path)
+
+    assert metadata["session_id"] == "019d76b7-15e8-7043-ae65-bfda562e4143"
+    assert metadata["cwd"] == "/home/frank"
+    assert session.session_file == str(path)
+    assert session.source_type == "codex"
+    assert session.session_id == metadata["session_id"]
+
+
+def test_content_and_row_parsers_use_inline_session_files_and_preserve_messages():
+    claude_content = Path("tests/fixtures/claude_session_min.jsonl").read_text(encoding="utf-8")
+    codex_content = Path("tests/fixtures/codex_session_min.jsonl").read_text(encoding="utf-8")
+
+    claude = parse_claude_session_content(claude_content)
+    codex = parse_codex_session_content(codex_content)
+    claude_rows = parse_claude_session_rows(
+        iter_jsonl_content(claude_content),
+        inline_session_file("claude", "manual-hash"),
+    )
+    codex_rows = parse_codex_session_rows(
+        iter_jsonl_content(codex_content),
+        inline_session_file("codex", "manual-hash"),
+    )
+
+    assert claude.session.session_file.startswith("inline://decision-memory-mcp/claude/")
+    assert codex.session.session_file.startswith("inline://decision-memory-mcp/codex/")
+    assert claude.session.session_file.endswith(".jsonl")
+    assert codex.session.session_file.endswith(".jsonl")
+    assert [message.text for message in claude.messages] == [
+        message.text for message in claude_rows.messages
+    ]
+    assert [message.text for message in codex.messages] == [
+        message.text for message in codex_rows.messages
+    ]
+    assert claude_rows.session.session_file == inline_session_file("claude", "manual-hash")
+    assert codex_rows.session.session_file == inline_session_file("codex", "manual-hash")

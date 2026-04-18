@@ -242,8 +242,12 @@ def detect_schema_version(conn: sqlite3.Connection) -> int:
         return 0
 
 
-def session_file_hash(path: str | Path) -> str:
+def _hash_session_file(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def session_file_hash(path: str | Path) -> str:
+    return _hash_session_file(path)
 
 
 def build_source_id(source_type: str, session_id: str, file_hash: str) -> str:
@@ -328,8 +332,16 @@ def record_extraction_phase(
     return phase_window_id
 
 
-def upsert_source(conn: sqlite3.Connection, session: SessionRecord) -> str:
-    file_hash = session_file_hash(session.session_file)
+def upsert_source(
+    conn: sqlite3.Connection,
+    session: SessionRecord,
+    session_file_hash: str | None = None,
+) -> str:
+    file_hash = (
+        session_file_hash
+        if session_file_hash is not None
+        else _hash_session_file(session.session_file)
+    )
     source_id = source_id_for_session(session, file_hash)
     raw_metadata = {
         "cwd": session.cwd,
@@ -547,6 +559,7 @@ def ingest_claim_bundle(
     session: SessionRecord,
     bundle: ExtractedClaimBundle,
     phase_window: PhaseWindowLike | None = None,
+    session_file_hash: str | None = None,
 ) -> dict[str, int]:
     claim_ids = {claim.claim_id for claim in bundle.claims}
     span_ids = {span.span_id for span in bundle.spans}
@@ -558,7 +571,7 @@ def ingest_claim_bundle(
         if claim_id not in claim_ids:
             raise ValidationError("claim_evidence_references_unknown_claim")
 
-    source_id = upsert_source(conn, session)
+    source_id = upsert_source(conn, session, session_file_hash=session_file_hash)
     for span in bundle.spans:
         upsert_span(conn, EvidenceSpan(span.span_id, source_id, span.speaker, span.message_index, span.text, span.timestamp, span.raw_offsets_json))
     for claim in bundle.claims:

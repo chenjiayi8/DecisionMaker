@@ -6,6 +6,7 @@ from decision_memory import db
 from decision_memory.mcp_server import (
     tool_delegate_query,
     tool_explain_choice,
+    tool_ingest,
     tool_inspect_claim,
     tool_search_claims,
 )
@@ -103,6 +104,46 @@ def test_mcp_handlers_surface_deterministic_error_codes(populated_db, options_js
     with pytest.raises(db.ValidationError) as invalid:
         tool_delegate_query(str(populated_db), "", options_json)
     assert invalid.value.code == "invalid_input"
+
+
+def test_mcp_ingest_tool_returns_compact_single_session_fields(db_path, memory_extractor):
+    result = tool_ingest(
+        str(db_path),
+        filepath="tests/fixtures/codex_session_min.jsonl",
+        extractor=memory_extractor,
+    )
+
+    assert set(result.keys()) == {
+        "sources",
+        "claims",
+        "spans",
+        "issue_count",
+        "issues_omitted",
+        "log_path",
+        "source_type",
+        "session_id",
+        "session_file",
+        "phase",
+        "skipped",
+    }
+    assert result["source_type"] == "codex"
+    assert result["claims"] == 1
+    assert result["issue_count"] == 0
+    assert result["phase"] == "design"
+    assert result["skipped"] is False
+
+
+def test_mcp_ingest_tool_surfaces_validation_errors(db_path, memory_extractor):
+    with pytest.raises(db.ValidationError) as invalid:
+        tool_ingest(
+            str(db_path),
+            filepath="tests/fixtures/codex_session_min.jsonl",
+            content="{}",
+            extractor=memory_extractor,
+        )
+
+    assert invalid.value.code == "invalid_input"
+    assert "exactly one of filepath or content is required" in str(invalid.value)
 
 
 def test_mcp_delegate_and_explain_respect_later_user_refusal_override(db_path):

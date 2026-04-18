@@ -4,6 +4,7 @@ import json
 import subprocess
 import threading
 from concurrent.futures import Future
+from pathlib import Path
 
 import pytest
 
@@ -774,3 +775,299 @@ def test_ingest_sessions_skips_recorded_design_phase_after_phase_end_moves_later
     with db.connect(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) AS n FROM claims").fetchone()["n"] == 1
         assert conn.execute("SELECT COUNT(*) AS n FROM extraction_phases").fetchone()["n"] == 1
+
+
+def _codex_inline_content(
+    messages: list[tuple[str, str]],
+    *,
+    session_id: str = "inline-codex",
+) -> str:
+    rows = [
+        json.dumps({
+            "timestamp": "2026-04-18T10:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+                "id": session_id,
+                "cwd": "/tmp/DecisionMaker",
+                "gitBranch": "feature/test",
+            },
+        })
+    ]
+    for index, (role, text) in enumerate(messages, start=1):
+        rows.append(json.dumps({
+            "timestamp": f"2026-04-18T10:00:{index:02d}.000Z",
+            "type": "response_item",
+            "payload": {"type": "message", "role": role, "content": text},
+        }))
+    return "\n".join(rows)
+
+
+def test_ingest_single_session_from_filepath_autodetects_and_persists(
+    db_path,
+    memory_extractor,
+):
+    result = service.ingest_single_session(
+        str(db_path),
+        filepath="tests/fixtures/codex_session_min.jsonl",
+        extractor=memory_extractor,
+    )
+
+    assert result["sources"] == 1
+    assert result["claims"] == 1
+    assert result["spans"] == 2
+    assert result["issue_count"] == 0
+    assert result["source_type"] == "codex"
+    assert result["session_file"].endswith("tests/fixtures/codex_session_min.jsonl")
+    assert result["phase"] == "design"
+    assert result["skipped"] is False
+
+
+def test_ingest_single_session_from_content_uses_inline_uri_and_hash(
+    db_path,
+    memory_extractor,
+):
+    content = _codex_inline_content([
+        ("user", "$brainstorming design inline MCP ingest"),
+        ("assistant", "Use inline MCP content ingest for one session."),
+        ("user", "yes"),
+        ("assistant", "Spec written and ready for implementation planning."),
+    ])
+
+    result = service.ingest_single_session(
+        str(db_path),
+        content=content,
+        extractor=memory_extractor,
+    )
+
+    assert result["sources"] == 1
+    assert result["claims"] == 1
+    assert result["source_type"] == "codex"
+    assert result["session_id"] == "inline-codex"
+    assert result["session_file"].startswith("inline://decision-memory-mcp/codex/")
+    assert result["session_file"].endswith(".jsonl")
+    assert result["phase"] == "design"
+    assert result["skipped"] is False
+    with db.connect(db_path) as conn:
+        source = conn.execute("SELECT session_file, session_file_hash FROM sources").fetchone()
+    assert source["session_file"] == result["session_file"]
+    assert source["session_file_hash"] in result["session_file"]
+
+
+def test_ingest_single_session_respects_explicit_source_type(db_path, memory_extractor):
+    content = Path("tests/fixtures/claude_session_min.jsonl").read_text(encoding="utf-8")
+
+    result = service.ingest_single_session(
+        str(db_path),
+        content=content,
+        source_type="claude",
+        extractor=memory_extractor,
+    )
+
+    assert result["source_type"] == "claude"
+    assert result["claims"] == 1
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({}, "exactly one of filepath or content is required"),
+        (
+            {"filepath": "tests/fixtures/codex_session_min.jsonl", "content": "{}"},
+            "exactly one of filepath or content is required",
+        ),
+        ({"filepath": "missing.jsonl"}, "session filepath does not exist"),
+        ({"content": "{}", "source_type": "other"}, "unsupported source_type"),
+        ({"content": '{"event":"unknown"}'}, "could not detect session source_type"),
+        (
+            {"content": '{"type":"session_meta","payload":{"cwd":"/tmp/demo"}}', "source_type": "claude"},
+            "No usable metadata row found",
+        ),
+    ],
+)
+def test_ingest_single_session_validates_inputs(
+    db_path,
+    memory_extractor,
+    kwargs,
+    message,
+):
+    with pytest.raises(db.ValidationError, match=message):
+        service.ingest_single_session(
+            str(db_path),
+            extractor=memory_extractor,
+            **kwargs,
+        )
+
+
+def test_ingest_single_session_no_design_phase_returns_zero_success(
+    db_path,
+    memory_extractor,
+):
+    content = _codex_inline_content([
+        ("user", "I prefer SQLite."),
+        ("assistant", "Use SQLite as the system of record."),
+    ])
+
+    result = service.ingest_single_session(str(db_path), content=content, extractor=memory_extractor)
+
+    assert result["sources"] == 0
+    assert result["claims"] == 0
+    assert result["spans"] == 0
+    assert result["phase"] is None
+    assert result["skipped"] is False
+
+
+def test_ingest_single_session_skips_existing_design_phase(db_path, memory_extractor):
+    content = _codex_inline_content([
+        ("user", "$brainstorming design inline MCP ingest"),
+        ("assistant", "Use inline MCP content ingest for one session."),
+        ("user", "yes"),
+        ("assistant", "Spec written and ready for implementation planning."),
+    ])
+
+    first = service.ingest_single_session(str(db_path), content=content, extractor=memory_extractor)
+    second = service.ingest_single_session(str(db_path), content=content, extractor=memory_extractor)
+
+    assert first["claims"] == 1
+    assert second["claims"] == 0
+    assert second["phase"] == "design"
+    assert second["skipped"] is True
+
+
+def test_ingest_single_session_same_session_id_new_content_is_not_skipped(db_path):
+    class PromptMemoryExtractor:
+        def extract_window(self, window):
+            prompt_text = window.prompt_text()
+            if "SESSION_A" in prompt_text:
+                statement = "Use inline MCP content ingest for session A."
+            elif "SESSION_B" in prompt_text:
+                statement = "Use inline MCP content ingest for session B."
+            else:
+                return ExtractedMemoryBatch(memories=[])
+            return ExtractedMemoryBatch(
+                memories=[
+                    ExtractedMemory(
+                        memory_type="decision",
+                        statement=statement,
+                        proposal_summary=statement,
+                        user_stance="accepted",
+                        refusal_reason=None,
+                        user_suggested_alternative=None,
+                        evidence_message_indices=[1, 2],
+                        confidence=0.9,
+                        noise_reason=None,
+                    )
+                ]
+            )
+
+    first_content = _codex_inline_content(
+        [
+            ("user", "$brainstorming design inline MCP ingest"),
+            ("assistant", "SESSION_A should be ingested."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+        session_id="same-session",
+    )
+    second_content = _codex_inline_content(
+        [
+            ("user", "$brainstorming design inline MCP ingest"),
+            ("assistant", "SESSION_B should be ingested."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+        session_id="same-session",
+    )
+
+    first = service.ingest_single_session(
+        str(db_path),
+        content=first_content,
+        extractor=PromptMemoryExtractor(),
+    )
+    second = service.ingest_single_session(
+        str(db_path),
+        content=second_content,
+        extractor=PromptMemoryExtractor(),
+    )
+
+    assert first["claims"] == 1
+    assert first["skipped"] is False
+    assert second["claims"] == 1
+    assert second["skipped"] is False
+    assert first["session_id"] == second["session_id"] == "same-session"
+    assert first["session_file"] != second["session_file"]
+
+
+def test_ingest_single_session_same_session_id_same_claim_new_content_does_not_drift(
+    db_path,
+    memory_extractor,
+):
+    first_content = _codex_inline_content(
+        [
+            ("user", "$brainstorming design inline MCP ingest"),
+            ("assistant", "SESSION_A wording but same extracted claim."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+        session_id="same-session",
+    )
+    second_content = _codex_inline_content(
+        [
+            ("user", "$brainstorming design inline MCP ingest"),
+            ("assistant", "SESSION_B wording but same extracted claim."),
+            ("user", "yes"),
+            ("assistant", "Spec written and ready for implementation planning."),
+        ],
+        session_id="same-session",
+    )
+
+    first = service.ingest_single_session(
+        str(db_path),
+        content=first_content,
+        extractor=memory_extractor,
+        include_issues=True,
+    )
+    second = service.ingest_single_session(
+        str(db_path),
+        content=second_content,
+        extractor=memory_extractor,
+        include_issues=True,
+    )
+
+    assert first["claims"] == 1
+    assert first["issues"] == []
+    assert first["skipped"] is False
+    assert second["claims"] == 1
+    assert second["issues"] == []
+    assert second["skipped"] is False
+    with db.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM sources").fetchone()["n"] == 2
+        assert conn.execute("SELECT COUNT(*) AS n FROM claims").fetchone()["n"] == 2
+
+
+def test_ingest_single_session_records_extraction_failure_issue(db_path, tmp_path):
+    content = _codex_inline_content([
+        ("user", "$brainstorming design inline MCP ingest"),
+        ("assistant", "Use inline MCP content ingest for one session."),
+        ("user", "yes"),
+        ("assistant", "Spec written and ready for implementation planning."),
+    ])
+    log_path = tmp_path / "logs" / "ingest.jsonl"
+
+    result = service.ingest_single_session(
+        str(db_path),
+        content=content,
+        extractor=FailingExtractor(),
+        log_path=log_path,
+    )
+
+    assert result["sources"] == 0
+    assert result["claims"] == 0
+    assert result["spans"] == 0
+    assert result["issue_count"] == 1
+    assert result["issues_omitted"] == 1
+    assert result["phase"] == "design"
+    assert result["skipped"] is False
+    event = json.loads(log_path.read_text(encoding="utf-8").strip())
+    assert event["event"] == "ingest_session_failed"
+    assert event["session_file"].startswith("inline://decision-memory-mcp/codex/")
+    assert event["error_type"] == "ValidationError"
