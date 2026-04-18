@@ -425,23 +425,23 @@ def _public_event_sort_key(event: StanceEvent) -> tuple:
     )
 
 
+def _rank_event_refs(events: list[StanceEvent]) -> list[dict[str, str]]:
+    return _dedup_refs_in_order(
+        [
+            ref
+            for event in sorted(events, key=_public_event_sort_key)
+            for ref in event.evidence_references
+        ]
+    )
+
+
 def _compact_event_evidence(events: list[StanceEvent]) -> EvidenceSummary:
-    all_refs = _dedup_refs([ref for event in events for ref in event.evidence_references])
-    ranked_refs: list[dict[str, str]] = []
-    for event in sorted(events, key=_public_event_sort_key):
-        for ref in event.evidence_references:
-            if ref not in ranked_refs:
-                ranked_refs.append(ref)
-            if len(ranked_refs) == MAX_PUBLIC_EVIDENCE_REFS:
-                return EvidenceSummary(
-                    ranked_refs,
-                    len(all_refs),
-                    len(all_refs) > MAX_PUBLIC_EVIDENCE_REFS,
-                )
+    ranked_refs = _rank_event_refs(events)
+    public_refs = ranked_refs[:MAX_PUBLIC_EVIDENCE_REFS]
     return EvidenceSummary(
-        ranked_refs,
-        len(all_refs),
-        len(all_refs) > MAX_PUBLIC_EVIDENCE_REFS,
+        public_refs,
+        len(ranked_refs),
+        len(ranked_refs) > MAX_PUBLIC_EVIDENCE_REFS,
     )
 
 
@@ -473,6 +473,8 @@ def resolve_options(
     candidate_claims: list[dict],
 ) -> Recommendation:
     considered: list[dict] = []
+    support_refs_by_option: dict[str, list[dict[str, str]]] = {}
+    veto_refs_by_option: dict[str, list[dict[str, str]]] = {}
     query_terms = set(rewrite.explicit_terms) | set(rewrite.inferred_terms)
     for option in options:
         events = _build_stance_events(option, candidate_claims, query_terms)
@@ -480,8 +482,10 @@ def resolve_options(
         support_events = [event for event in events if event.stance == "supports"]
         vetoed = latest_explicit is not None and latest_explicit.stance == "opposes"
         score = 0.0 if vetoed else sum(event.strength for event in support_events)
+        support_refs_by_option[option.option_id] = _rank_event_refs(support_events)
         support_summary = _compact_event_evidence(support_events)
         veto_events = [latest_explicit] if vetoed and latest_explicit is not None else []
+        veto_refs_by_option[option.option_id] = _rank_event_refs(veto_events)
         veto_summary = _compact_event_evidence(veto_events)
         item = {
             "option_id": option.option_id,
@@ -525,19 +529,16 @@ def resolve_options(
         ref
         for item in sorted_considered
         if item["vetoed"]
-        for ref in item["veto_evidence_references"]
+        for ref in veto_refs_by_option[item["option_id"]]
     ]
-    recommendation_refs.extend(winner["evidence_references"])
+    recommendation_refs.extend(support_refs_by_option[winner["option_id"]])
     recommendation_summary = _compact_refs(recommendation_refs)
-    recommendation_total = winner["evidence_total"] + sum(
-        item["veto_evidence_total"] for item in considered if item["vetoed"]
-    )
     return Recommendation(
         winner["option_id"],
         confidence,
         reason,
         recommendation_summary.references,
         sorted_considered,
-        recommendation_total,
-        recommendation_total > len(recommendation_summary.references),
+        recommendation_summary.total_count,
+        recommendation_summary.truncated,
     )
