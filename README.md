@@ -1,6 +1,6 @@
 # Decision Memory MCP
 
-Local, evidence-backed decision memory for Claude/Codex sessions. It discovers local session transcripts, extracts conservative design claims with evidence snippets, stores them in SQLite, and exposes the same query-only memory through the `decision-memory` CLI and `decision-memory-mcp` stdio MCP server.
+Local, evidence-backed decision memory for Claude/Codex sessions. It discovers local session transcripts, extracts conservative design claims with evidence snippets, stores them in SQLite, and exposes local read tools plus a write-capable ingest tool through the `decision-memory` CLI and `decision-memory-mcp` stdio MCP server.
 
 ## Capabilities And Privacy
 
@@ -9,8 +9,8 @@ Local, evidence-backed decision memory for Claude/Codex sessions. It discovers l
 - Normalize transcripts, extract conservative claims, and persist sources, claims, and evidence in SQLite with deterministic IDs.
 - Resolve option queries with grounded evidence references through CLI and MCP tool wrappers.
 - Keep production data local after ingestion: the database is private to this machine unless you copy or sync it elsewhere. Evidence snippets are stored in the local/private DB; the extractor redacts common secrets and email addresses, but session logs can still contain sensitive context.
-- `decision-memory ingest` sends redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. The endpoint must support the OpenAI Responses API structured-output parse behavior used by this project. Redaction is best-effort; do not ingest transcripts that cannot be sent to that endpoint.
-- `search-claims`, `inspect-claim`, `delegate-query`, `explain-choice`, and MCP reads use only local SQLite after ingestion and do not call OpenAI.
+- `decision-memory ingest` and MCP `ingest_tool` send redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. The endpoint must support the OpenAI Responses API structured-output parse behavior used by this project. Redaction is best-effort; do not ingest transcripts that cannot be sent to that endpoint.
+- `search-claims`, `inspect-claim`, `delegate-query`, `explain-choice`, and MCP read tools use only local SQLite after ingestion and do not call OpenAI.
 
 ## Local Production Install
 
@@ -43,7 +43,7 @@ OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-5.4-mini
 ```
 
-`OPENAI_KEY` is required only for `decision-memory ingest`. Ingest sends best-effort redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. The base URL defaults to OpenAI's API endpoint and can be changed to another OpenAI-compatible `/v1` endpoint, but custom endpoints must support the OpenAI Responses API structured-output parse behavior used by this project. Users should verify third-party provider retention behavior for `store=false` before ingesting sensitive transcripts. Do not ingest transcripts that cannot be sent to the configured endpoint. Query commands and MCP reads use the existing SQLite data without calling the provider after ingestion.
+`OPENAI_KEY` is required only for `decision-memory ingest` and MCP `ingest_tool`. Ingest sends best-effort redacted dialogue windows to the configured OpenAI-compatible endpoint with `store=false`. The base URL defaults to OpenAI's API endpoint and can be changed to another OpenAI-compatible `/v1` endpoint, but custom endpoints must support the OpenAI Responses API structured-output parse behavior used by this project. Users should verify third-party provider retention behavior for `store=false` before ingesting sensitive transcripts. Do not ingest transcripts that cannot be sent to the configured endpoint. Query commands and MCP read tools use the existing SQLite data without calling the provider after ingestion.
 
 **Migration note:** Existing installs that use `OPENAI_API_KEY` or `DECISION_MEMORY_OPENAI_MODEL` must rerun `decision-memory setup-local` or rename them to `OPENAI_KEY` / `OPENAI_MODEL`; old names are ignored.
 
@@ -138,12 +138,15 @@ Example MCP client config:
 }
 ```
 
-Current query-only MCP tools:
+Current MCP tools:
 
+- `ingest_tool(filepath=None, content=None, source_type=None)` — ingest exactly one Claude or Codex JSONL session. Provide exactly one of `filepath` or `content`; omit `source_type` to auto-detect, or pass `claude` or `codex`. This tool is write-capable and may call the configured provider.
 - `search_claims_tool(query, limit=20, project=None)` — pass a short logical project name such as `DecisionMaker` when you want one project memory; do not use worktree filesystem paths as identity.
 - `inspect_claim_tool(claim_id)`
 - `delegate_query_tool(question, options_json)`
 - `explain_choice_tool(question, options_json)`
+
+For `ingest_tool`, `filepath` lets the local MCP process read that path directly. `content` lets the client pass one raw JSONL session without writing a separate raw transcript archive; extracted claims and evidence snippets are still stored in the configured SQLite database.
 
 ### Decision tool response contract
 
