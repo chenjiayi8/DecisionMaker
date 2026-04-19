@@ -6,3 +6,10 @@ __pycache__/
 
 .env
 .gitnexus
+
+# Python packaging artifacts
+dist/
+build/
+*.egg-info/
+.eggs/
+*.whl
